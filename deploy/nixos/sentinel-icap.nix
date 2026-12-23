@@ -18,6 +18,9 @@ let
   certsDir = "/var/lib/sentinel-icap/certs";
   sslDbDir = "/var/lib/squid/ssl_db";
 
+  caSupplied = cfg.caCert != null && cfg.caKey != null;
+  caPartial = (cfg.caCert == null) != (cfg.caKey == null);
+
   squidConf = builtins.readFile ../squid.conf;
 in
 {
@@ -57,6 +60,32 @@ in
       '';
     };
 
+    caCert = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      example = "/run/secrets/sentinel-ca.crt";
+      description = ''
+        Path to a PEM certificate to use as the Squid ssl_bump CA instead of
+        the self-signed one generated on first boot. Must be provided together
+        with `caKey`.
+
+        This is a runtime path, not a Nix path: pass a string pointing at a
+        file created at boot (sops-nix, agenix, ...). A path literal would be
+        copied into the world-readable Nix store, which must never hold the CA
+        key.
+      '';
+    };
+
+    caKey = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      example = "/run/secrets/sentinel-ca.key";
+      description = ''
+        Path to the unencrypted PEM private key matching `caCert`. Squid's
+        `security_file_certgen` helper cannot prompt for a passphrase.
+      '';
+    };
+
     configureSquid = lib.mkOption {
       type = lib.types.bool;
       default = true;
@@ -72,6 +101,10 @@ in
       {
         assertion = cfg.environmentFile != null;
         message = "services.sentinel-icap.environmentFile must point at the file holding the API keys.";
+      }
+      {
+        assertion = !caPartial;
+        message = "services.sentinel-icap.caCert and caKey must be set together.";
       }
     ];
 
@@ -131,7 +164,7 @@ in
     ];
 
     systemd.services.sentinel-squid-ca = lib.mkIf cfg.configureSquid {
-      description = "Generate the Squid ssl_bump CA and certificate database if missing";
+      description = "Install or generate the Squid ssl_bump CA and provision the certificate database";
       before = [ "squid.service" ];
       wantedBy = [ "multi-user.target" ];
       serviceConfig = {
@@ -141,6 +174,19 @@ in
       script = ''
         set -eu
 
+        ${lib.optionalString caSupplied ''
+        # Operator-supplied CA. Reinstalled on every boot so rotating the secret
+        # takes effect; a changed CA invalidates the certificate database,
+        # which holds leaves signed by the previous CA.
+        if [ -s ${certsDir}/sentinel-ca.crt ] \
+          && [ "$(cat ${certsDir}/sentinel-ca.crt)" != "$(cat ${cfg.caCert})" ]; then
+          rm -rf ${sslDbDir}
+        fi
+        install -m 0644 ${cfg.caCert} ${certsDir}/sentinel-ca.crt
+        cat ${cfg.caCert} ${cfg.caKey} > ${certsDir}/sentinel-ca.pem
+        ''}
+
+        ${lib.optionalString (cfg.caCert == null) ''
         if [ ! -s ${certsDir}/sentinel-ca.pem ]; then
           ${pkgs.openssl}/bin/openssl genrsa -out ${certsDir}/sentinel-ca.key 3072
           ${pkgs.openssl}/bin/openssl req -x509 -new -nodes \
@@ -152,8 +198,10 @@ in
             > ${certsDir}/sentinel-ca.pem
           rm -f ${certsDir}/sentinel-ca.key
         fi
+        ''}
 
         if [ ! -f ${sslDbDir}/index.txt ]; then
+          mkdir -p ${sslDbDir}
           # security_file_certgen -c refuses to run on an existing directory.
           seed="$(mktemp -d)"
           ${pkgs.squid}/libexec/security_file_certgen -c -s "$seed/db" -M 4MB

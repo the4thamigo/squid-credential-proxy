@@ -189,6 +189,33 @@ git -C /srv/sentinel commit -m sentinel
 before dropping to the `sentinel-icap` user, so `0400 root:root` is enough.
 With sops-nix/agenix, point `environmentFile` at the file those generate.
 
+#### Using your own CA (optional)
+
+By default the gateway generates a self-signed CA on first boot and Squid signs
+per-host certificates with it. To use your own CA instead, set `caCert` and
+`caKey` to runtime paths to the PEM files:
+
+```nix
+services.sentinel-icap = {
+  enable = true;
+  environmentFile = "/run/secrets/sentinel.env";
+  caCert = "/run/secrets/sentinel-ca.crt";   # certificate only
+  caKey = "/run/secrets/sentinel-ca.key";    # unencrypted private key
+};
+```
+
+Both must be set together. The paths are read by `sentinel-squid-ca.service` on
+every boot and copied into `/var/lib/sentinel-icap/certs`; because the option
+type is a string, a Nix path literal (which would copy the key into the
+world-readable Nix store) is rejected. The CA must be an X.509v3 CA
+(`basicConstraints=critical,CA:TRUE`, `keyUsage=critical,keyCertSign,cRLSign`)
+and the key must be unencrypted — Squid's `security_file_certgen` cannot prompt
+for a passphrase.
+
+Replacing the CA with a different one clears `/var/lib/squid/ssl_db` so Squid
+re-creates its certificate database from the new CA. Clients must trust the new
+CA (`sentinel-ca.crt`) after the swap.
+
 ### 3. Rebuild
 
 ```sh
@@ -237,7 +264,8 @@ NixOS clients: `security.pki.certificates`), then set the proxy to
   reading secrets from `environmentFile`;
 - sets `services.squid.configText` to this repo's `deploy/squid.conf`
   (`ssl_bump` + the `sentinel_reqmod` ICAP service, `bypass=off`);
-- on first boot (`sentinel-squid-ca.service`) generates the bumping CA in
+- on first boot (`sentinel-squid-ca.service`) installs the `caCert`/`caKey`
+  pair if set, otherwise generates a self-signed bumping CA, in
   `/var/lib/sentinel-icap/certs` (exposed as `/etc/squid/certs`), initialises
   the certificate database in `/var/lib/squid/ssl_db`, and creates the runtime
   directories;
