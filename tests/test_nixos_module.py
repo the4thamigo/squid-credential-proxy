@@ -25,7 +25,7 @@ pytestmark = [
 # Evaluates the module for one of three CA configurations and prints the
 # failing assertions plus the sentinel-squid-ca script.
 EVAL_EXPRESSION = """
-{ nixpkgsPath, sentinelPath, mode }:
+{ nixpkgsPath, sentinelPath, mode, squidPort ? "", icapPort ? "" }:
 
 let
   fakeCert = builtins.toFile "sentinel-ca.crt" "-----BEGIN CERTIFICATE-----\\nfake\\n-----END CERTIFICATE-----\\n";
@@ -44,6 +44,10 @@ let
         if mode == "both" then { caCert = fakeCert; caKey = fakeKey; }
         else if mode == "cert-only" then { caCert = fakeCert; }
         else {}
+      ) // (
+        if squidPort != "" then { squidPort = builtins.fromJSON squidPort; } else {}
+      ) // (
+        if icapPort != "" then { port = builtins.fromJSON icapPort; } else {}
       );
     };
   };
@@ -52,6 +56,7 @@ in
 {
   failedAssertions = map (a: a.message) (builtins.filter (a: !a.assertion) cfg.assertions);
   script = cfg.systemd.services.sentinel-squid-ca.script;
+  squidConfig = cfg.services.squid.configText;
   paths = { cert = "${fakeCert}"; key = "${fakeKey}"; };
 }
 """
@@ -78,9 +83,16 @@ def flake_paths() -> tuple[str, str]:
     return (archived["inputs"]["nixpkgs"]["path"], archived["path"])
 
 
-def _evaluate(tmp_path: Path, flake_paths: tuple[str, str], mode: str) -> dict:
+def _evaluate(
+    tmp_path: Path,
+    flake_paths: tuple[str, str],
+    mode: str,
+    *,
+    squid_port: int | None = None,
+    icap_port: int | None = None,
+) -> dict:
     nixpkgs_path, sentinel_path = flake_paths
-    expression = tmp_path / f"eval-{mode}.nix"
+    expression = tmp_path / f"eval-{mode}-{squid_port}-{icap_port}.nix"
     expression.write_text(EVAL_EXPRESSION)
     result = subprocess.run(
         [
@@ -97,6 +109,12 @@ def _evaluate(tmp_path: Path, flake_paths: tuple[str, str], mode: str) -> dict:
             "--argstr",
             "mode",
             mode,
+            "--argstr",
+            "squidPort",
+            "" if squid_port is None else str(squid_port),
+            "--argstr",
+            "icapPort",
+            "" if icap_port is None else str(icap_port),
             str(expression),
         ],
         check=True,
@@ -153,3 +171,28 @@ def test_default_generates_a_self_signed_ca(
     assert _sentinel_assertions(evaluated) == []
     assert "genrsa" in script
     assert "install -m 0644" not in script
+
+
+def test_default_ports_are_used_in_squid_config(
+    tmp_path: Path, flake_paths: tuple[str, str]
+) -> None:
+    evaluated = _evaluate(tmp_path, flake_paths, "none")
+    config = evaluated["squidConfig"]
+
+    assert "http_port 3128 ssl-bump" in config
+    assert "icap://127.0.0.1:1344/sentinel" in config
+
+
+def test_custom_ports_are_substituted_into_squid_config(
+    tmp_path: Path, flake_paths: tuple[str, str]
+) -> None:
+    evaluated = _evaluate(
+        tmp_path, flake_paths, "none", squid_port=2525, icap_port=2312
+    )
+    config = evaluated["squidConfig"]
+
+    assert _sentinel_assertions(evaluated) == []
+    assert "http_port 2525 ssl-bump" in config
+    assert "icap://127.0.0.1:2312/sentinel" in config
+    assert "3128" not in config
+    assert "1344" not in config

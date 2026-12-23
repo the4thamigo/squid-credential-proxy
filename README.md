@@ -171,7 +171,7 @@ pick up newer commits, or pin an explicit revision/tag in the URL
             enable = true;
             environmentFile = "/run/secrets/sentinel.env";
           };
-          networking.firewall.allowedTCPPorts = [ 3128 ];   # or scope to the LAN
+          networking.firewall.allowedTCPPorts = [ 3128 ];   # = squidPort; scope to the LAN
         }
       ];
     };
@@ -210,6 +210,25 @@ for a passphrase.
 Replacing the CA with a different one clears `/var/lib/squid/ssl_db` so Squid
 re-creates its certificate database from the new CA. Clients must trust the new
 CA (`sentinel-ca.crt`) after the swap.
+
+#### Changing the proxy port (optional)
+
+Squid listens on port 3128 by default. To use a different port, set
+`squidPort`; the module rewrites `http_port` in the shared `deploy/squid.conf`
+accordingly:
+
+```nix
+services.sentinel-icap = {
+  enable = true;
+  environmentFile = "/run/secrets/sentinel.env";
+  squidPort = 8080;                          # clients use http://gateway:8080
+};
+```
+
+Open the chosen port in `networking.firewall` and point clients at
+`http://gateway:<squidPort>`. The ICAP port (`port`, default 1344) is on
+loopback only and Squid's `icap_service` URL is rewritten to match it, so
+changing it cannot desync the two — leave it at 1344 unless it conflicts.
 
 ### 2. Rebuild
 
@@ -256,14 +275,17 @@ scp gateway:/etc/squid/certs/sentinel-ca.crt .
 Install it in the client trust store (Linux:
 `/usr/local/share/ca-certificates/` + `update-ca-certificates`; macOS: Keychain;
 NixOS clients: `security.pki.certificates`), then set the proxy to
-`http://gateway:3128` (env vars, PAC, or system settings).
+`http://gateway:3128` (or `http://gateway:<squidPort>` if you changed it) via
+env vars, PAC, or system settings.
 
 ### What the module does
 
-- runs `sentinel-icap` as the `sentinel-icap` system user on `127.0.0.1:1344`,
-  reading secrets from `environmentFile`;
+- runs `sentinel-icap` as the `sentinel-icap` system user on `127.0.0.1:1344`
+  (`host`/`port` options), reading secrets from `environmentFile`;
 - sets `services.squid.configText` to this repo's `deploy/squid.conf`
-  (`ssl_bump` + the `sentinel_reqmod` ICAP service, `bypass=off`);
+  (`ssl_bump` + the `sentinel_reqmod` ICAP service, `bypass=off`), rewriting
+  `http_port` to `squidPort` (default 3128) and the ICAP service URL to
+  `port` (default 1344) so the shared config and the options stay in sync;
 - on first boot (`sentinel-squid-ca.service`) installs the `caCert`/`caKey`
   pair if set, otherwise generates a self-signed bumping CA, in
   `/var/lib/sentinel-icap/certs` (exposed as `/etc/squid/certs`), initialises
@@ -275,8 +297,10 @@ NixOS clients: `security.pki.certificates`), then set the proxy to
 
 `services.squid.validateConfig` is disabled for this config because the CA and
 certificate database only exist on the target machine. `services.sentinel-icap.port`
-defaults to 1344 (must match `squid.conf`), and `configureSquid = false` leaves
-Squid to you.
+defaults to 1344 (ICAP on loopback) and `services.sentinel-icap.squidPort`
+defaults to 3128 (the client-facing proxy port — open it in
+`networking.firewall` if clients are not on loopback); `configureSquid = false`
+leaves Squid to you.
 
 ### nixpkgs Squid build (why NixOS is not the ubuntu/squid case)
 

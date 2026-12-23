@@ -21,7 +21,21 @@ let
   caSupplied = cfg.caCert != null && cfg.caKey != null;
   caPartial = (cfg.caCert == null) != (cfg.caKey == null);
 
-  squidConf = builtins.readFile ../squid.conf;
+  squidConfBase = builtins.readFile ../squid.conf;
+
+  # deploy/squid.conf is shared verbatim with the dev container, where the
+  # ports are fixed (3128/1344). Rewrite the two port hooks so the NixOS
+  # options below stay in sync with Squid's config.
+  squidConf = lib.replaceStrings
+    [
+      "http_port 3128 "
+      "icap://127.0.0.1:1344/sentinel"
+    ]
+    [
+      "http_port ${toString cfg.squidPort} "
+      "icap://127.0.0.1:${toString cfg.port}/sentinel"
+    ]
+    squidConfBase;
 in
 {
   options.services.sentinel-icap = {
@@ -46,7 +60,21 @@ in
     port = lib.mkOption {
       type = lib.types.port;
       default = 1344;
-      description = "Port for the ICAP service; must match squid.conf.";
+      description = ''
+        Port for the ICAP service. Squid's `icap_service` line is rewritten
+        to match when `configureSquid` is true, so the two stay in sync.
+      '';
+    };
+
+    squidPort = lib.mkOption {
+      type = lib.types.port;
+      default = 3128;
+      description = ''
+        Port for the Squid proxy (`http_port` in deploy/squid.conf: plain HTTP
+        proxying and TLS-bumped HTTPS). Only used when `configureSquid` is
+        true; open it in `networking.firewall` yourself if clients are not on
+        loopback.
+      '';
     };
 
     environmentFile = lib.mkOption {
