@@ -52,6 +52,8 @@ Nix store — use an environment file from your secret store).
 | `deploy/dev/` | Dockerised Squid for development + certificate export |
 | `deploy/nixos/` | NixOS module and package derivation |
 | `tests/` | unit tests (`test_policy`, `test_icap`, `test_server`), real-Squid wire fixtures (`squid_wire.py`), end-to-end tests (`test_e2e.py`) |
+| `tests/test_nixos_deploy.py` | opt-in NixOS 26.11 Docker deployment test |
+| `tests/nixos/` | NixOS configuration and image expression for the deployment test |
 
 ## Running the ICAP service
 
@@ -123,6 +125,18 @@ The TLS half (`ssl_bump`) is gated behind an env var:
 
 ```sh
 SENTINEL_E2E_TLS=1 uv run pytest tests/test_e2e.py
+```
+
+### NixOS 26.11 Docker deployment test
+
+The deployment test builds a NixOS 26.11 Docker image from the flake's pinned
+nixpkgs (`tests/nixos/default.nix`), boots it with systemd, and verifies the
+`sentinel-icap` service, generated CA/certificate database, Squid config and
+ICAP substitution through the proxy. It needs Nix and Docker and is opt-in
+because the image build is heavy:
+
+```sh
+SENTINEL_NIXOS_E2E=1 uv run pytest tests/test_nixos_deploy.py
 ```
 
 ## Deploying on a NixOS gateway

@@ -26,6 +26,7 @@ pythonpath = ["src"]
 testpaths = ["tests"]
 markers = [
     "e2e: end-to-end tests that need Docker and the dev Squid container",
+    "nixos: NixOS 26.11 Docker deployment test (needs Nix and Docker)",
 ]
 
 [tool.pyright]
