@@ -51,6 +51,18 @@ let
       "icap://127.0.0.1:${toString cfg.port}/sentinel"
     ]
     squidConfBase;
+
+  # Rendered to /etc/squid/conf.d/00-local.conf, which deploy/squid.conf
+  # includes. It stays outside `configText` so the shared config remains
+  # site-agnostic, but that also means changing it does not change Squid's unit
+  # definition: `restartTriggers` below is what makes NixOS restart Squid for a
+  # changed ACL (Squid reads conf.d only at startup).
+  localConf = ''
+    # Site-local Squid overrides.
+    # The default squid.conf accepts loopback clients only. Additional
+    # clients come from services.sentinel-icap.allowedClients (rendered
+    # below; repeating the ACL name ORs the entries together).
+  '' + lib.optionalString (cfg.allowedClients != [ ]) "acl allowed_clients src ${lib.concatStringsSep " " cfg.allowedClients}\n";
 in
 {
   options.services.sentinel-icap = {
@@ -132,8 +144,25 @@ in
         (netfilter `redirect` from ports 80/443 to `squidHttpInterceptPort` and
         `squidHttpsInterceptPort`), bind a non-loopback address (`null` or the
         LAN address), open both intercept ports in `networking.firewall`, and
-        extend `allowed_clients` in `/etc/squid/conf.d/00-local.conf` (the
-        shared `deploy/squid.conf` denies non-loopback clients by ACL).
+        set `allowedClients` (the shared `deploy/squid.conf` denies
+        non-loopback clients by ACL).
+      '';
+    };
+
+    allowedClients = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ ];
+      example = [ "192.168.1.0/24" ];
+      description = ''
+        Additional client addresses or networks allowed to use Squid, rendered
+        as `acl allowed_clients src ...` in
+        `/etc/squid/conf.d/00-local.conf`. Loopback clients (`127.0.0.1`,
+        `::1`) are always allowed by the shared `deploy/squid.conf`; repeated
+        ACL definitions are OR'd together. Needed for remote clients and for
+        transparently intercepted traffic, whose source address is preserved.
+        Squid reads `conf.d` only at startup, so the rendered file doubles as a
+        Squid `restartTriggers` entry: changing this option restarts Squid on
+        the next switch. Only used when `configureSquid` is true.
       '';
     };
 
@@ -240,14 +269,7 @@ in
     services.squid.validateConfig = lib.mkIf cfg.configureSquid false;
 
     environment.etc = lib.mkIf cfg.configureSquid {
-      "squid/conf.d/00-local.conf".text = ''
-        # Site-local Squid overrides.
-        # The default squid.conf accepts loopback clients only. To let the
-        # internal VM network use the proxy (including transparently
-        # intercepted traffic, whose source address is preserved), add `src`
-        # lines here (repeating the ACL name ORs the entries together), e.g.:
-        #   acl allowed_clients src 10.0.0.0/24
-      '';
+      "squid/conf.d/00-local.conf".text = localConf;
       "squid/bin/security_file_certgen".source = "${pkgs.squid}/libexec/security_file_certgen";
       "squid/certs".source = certsDir;
     };
@@ -314,6 +336,12 @@ in
     systemd.services.squid = lib.mkIf cfg.configureSquid {
       after = [ "sentinel-icap.service" "sentinel-squid-ca.service" ];
       wants = [ "sentinel-icap.service" "sentinel-squid-ca.service" ];
+      # Squid reads /etc/squid/conf.d/*.conf once at startup, and NixOS restarts
+      # a unit only when its definition changes. An `allowedClients` edit changes
+      # this store path, so the switch restarts Squid with the new ACL instead
+      # of leaving the running process on the old one (which then denies
+      # clients).
+      restartTriggers = [ (pkgs.writeText "sentinel-00-local.conf" localConf) ];
     };
   };
 }

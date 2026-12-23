@@ -187,8 +187,8 @@ Squid accepts loopback clients only by default (`allowed_clients` in
 `deploy/squid.conf`) and the module binds Squid to `127.0.0.1`, so no firewall
 port needs opening when traffic comes from the gateway itself. To let other
 machines use the proxy, set `squidBindAddress = null` (or a specific interface
-address), open `squidPort` in `networking.firewall`, and allow those clients in
-`allowed_clients` (see below).
+address), open `squidPort` in `networking.firewall`, and list those clients in
+`allowedClients` (see below).
 
 #### Using your own CA (optional)
 
@@ -241,12 +241,36 @@ services.sentinel-icap = {
 With the default bind, clients on the gateway reach the proxy at
 `http://127.0.0.1:<squidPort>`. Serving other machines means binding a
 non-loopback address (`null` or a specific address), opening `squidPort` in
-`networking.firewall`, and extending the client ACL in
-`/etc/squid/conf.d/00-local.conf` (e.g. `acl allowed_clients src 10.0.0.0/24` —
-the shared config appends `http_access deny all` after it). Remote clients
-then use `http://gateway:<squidPort>`. The ICAP port (`port`, default 1344) is
-on loopback only and Squid's `icap_service` URL is rewritten to match it, so
-changing it cannot desync the two — leave it at 1344 unless it conflicts.
+`networking.firewall`, and allowing those clients with `allowedClients` (see
+below). Remote clients then use `http://gateway:<squidPort>`. The ICAP port
+(`port`, default 1344) is on loopback only and Squid's `icap_service` URL is
+rewritten to match it, so changing it cannot desync the two — leave it at 1344
+unless it conflicts.
+
+#### Allowing other clients (optional)
+
+`allowedClients` adds addresses or networks to Squid's client ACL; loopback is
+always allowed. The module renders them into the site-local include
+(`/etc/squid/conf.d/00-local.conf`), which the shared `deploy/squid.conf` pulls
+in before its `http_access deny all`:
+
+```nix
+services.sentinel-icap = {
+  enable = true;
+  environmentFile = "/run/secrets/sentinel.env";
+  squidBindAddress = null;                      # or the LAN interface address
+  allowedClients = [ "192.168.1.0/24" ];         # renders: acl allowed_clients src ...
+};
+```
+
+Squid only reads `conf.d/*.conf` at startup and NixOS restarts a unit only when
+its own definition changes, so the module registers the rendered include as a
+`restartTriggers` entry: changing `allowedClients` restarts Squid on the next
+switch. Without that the running Squid would keep the previous ACL and keep
+answering new clients with its own "Access Denied" page (logged as
+`NONE_NONE/403 … text/html`, before ICAP is ever consulted). Don't edit
+`/etc/squid/conf.d/00-local.conf` by hand — it is a symlink into `/etc/static`
+and a rebuild overwrites it.
 
 #### Transparent interception (optional)
 
@@ -276,9 +300,8 @@ For this to work on the gateway:
   two intercept ports in `networking.firewall` — the redirect rewrites the
   destination to a local socket, so the default loopback-only bind will not
   receive it;
-- add the LAN subnet to `allowed_clients` in
-  `/etc/squid/conf.d/00-local.conf`, e.g.
-  `acl allowed_clients src 10.0.0.0/24` — the NAT redirect preserves the
+- add the LAN subnet to `allowedClients`, e.g.
+  `allowedClients = [ "10.0.0.0/24" ]` — the NAT redirect preserves the
   client's source address, and the shared config denies non-loopback clients
   by default;
 - install `sentinel-ca.crt` on the clients: intercepted HTTPS is bumped with
@@ -355,7 +378,9 @@ vars, PAC, or system settings).
   the certificate database in `/var/lib/squid/ssl_db`, and creates the runtime
   directories;
 - links Squid's `security_file_certgen` helper into `/etc/squid/bin/` and
-  provides the `/etc/squid/conf.d/00-local.conf` the shared config includes;
+  provides the `/etc/squid/conf.d/00-local.conf` the shared config includes
+  (rendering `allowedClients` into it, and using it as a Squid restart trigger
+  so an ACL edit takes effect on the next switch);
 - orders Squid after the ICAP service and the CA helper.
 
 `services.squid.validateConfig` is disabled for this config because the CA and

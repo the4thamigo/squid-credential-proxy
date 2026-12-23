@@ -25,7 +25,7 @@ pytestmark = [
 # Evaluates the module for one of three CA configurations and prints the
 # failing assertions plus the sentinel-squid-ca script.
 EVAL_EXPRESSION = """
-{ nixpkgsPath, sentinelPath, mode, squidPort ? "", icapPort ? "", squidBind ? "", httpInterceptPort ? "", httpsInterceptPort ? "" }:
+{ nixpkgsPath, sentinelPath, mode, squidPort ? "", icapPort ? "", squidBind ? "", httpInterceptPort ? "", httpsInterceptPort ? "", allowedClients ? "" }:
 
 let
   fakeCert = builtins.toFile "sentinel-ca.crt" "-----BEGIN CERTIFICATE-----\\nfake\\n-----END CERTIFICATE-----\\n";
@@ -54,6 +54,8 @@ let
         if httpInterceptPort != "" then { squidHttpInterceptPort = builtins.fromJSON httpInterceptPort; } else {}
       ) // (
         if httpsInterceptPort != "" then { squidHttpsInterceptPort = builtins.fromJSON httpsInterceptPort; } else {}
+      ) // (
+        if allowedClients != "" then { allowedClients = builtins.fromJSON allowedClients; } else {}
       );
     };
   };
@@ -63,6 +65,8 @@ in
   failedAssertions = map (a: a.message) (builtins.filter (a: !a.assertion) cfg.assertions);
   script = cfg.systemd.services.sentinel-squid-ca.script;
   squidConfig = cfg.services.squid.configText;
+  localConf = cfg.environment.etc."squid/conf.d/00-local.conf".text;
+  squidRestartTriggers = map toString cfg.systemd.services.squid.restartTriggers;
   paths = { cert = "${fakeCert}"; key = "${fakeKey}"; };
 }
 """
@@ -99,11 +103,13 @@ def _evaluate(
     squid_bind: str | None = None,
     http_intercept_port: int | None = None,
     https_intercept_port: int | None = None,
+    allowed_clients: list[str] | None = None,
 ) -> dict:
     nixpkgs_path, sentinel_path = flake_paths
+    clients_slug = "acl" if allowed_clients else "noacl"
     expression = tmp_path / (
         f"eval-{mode}-{squid_port}-{icap_port}-{squid_bind}-"
-        f"{http_intercept_port}-{https_intercept_port}.nix"
+        f"{http_intercept_port}-{https_intercept_port}-{clients_slug}.nix"
     )
     expression.write_text(EVAL_EXPRESSION)
     result = subprocess.run(
@@ -136,6 +142,9 @@ def _evaluate(
             "--argstr",
             "httpsInterceptPort",
             "" if https_intercept_port is None else str(https_intercept_port),
+            "--argstr",
+            "allowedClients",
+            "" if allowed_clients is None else json.dumps(allowed_clients),
             str(expression),
         ],
         check=True,
@@ -288,3 +297,55 @@ def test_squid_bind_address(
         assert "127.0.0.1:3128" not in config
         assert "127.0.0.1:8080" not in config
         assert "127.0.0.1:8443" not in config
+
+
+def test_allowed_clients_are_rendered_into_local_squid_config(
+    tmp_path: Path, flake_paths: tuple[str, str]
+) -> None:
+    evaluated = _evaluate(
+        tmp_path,
+        flake_paths,
+        "none",
+        allowed_clients=["192.168.1.0/24", "10.0.0.0/8"],
+    )
+
+    assert _sentinel_assertions(evaluated) == []
+    assert "acl allowed_clients src 192.168.1.0/24 10.0.0.0/8" in evaluated["localConf"]
+
+
+def test_default_local_squid_config_omits_allowed_clients_acl(
+    tmp_path: Path, flake_paths: tuple[str, str]
+) -> None:
+    evaluated = _evaluate(tmp_path, flake_paths, "none")
+
+    assert "acl allowed_clients" not in evaluated["localConf"]
+
+
+def test_allowed_clients_change_restarts_squid(
+    tmp_path: Path, flake_paths: tuple[str, str]
+) -> None:
+    """Squid reads conf.d only at startup, so NixOS must restart it when the
+    rendered local config changes - otherwise the ACL never takes effect."""
+    default = _evaluate(tmp_path, flake_paths, "none")
+    with_clients = _evaluate(
+        tmp_path,
+        flake_paths,
+        "none",
+        allowed_clients=["192.168.1.0/24"],
+    )
+    other_clients = _evaluate(
+        tmp_path,
+        flake_paths,
+        "none",
+        allowed_clients=["10.0.0.0/8"],
+    )
+
+    triggers = with_clients["squidRestartTriggers"]
+
+    assert _sentinel_assertions(with_clients) == []
+    assert len(triggers) == 1
+    assert triggers[0].endswith("-sentinel-00-local.conf")
+    # A different ACL changes the trigger path, which is what makes NixOS
+    # restart Squid on the next switch.
+    assert triggers != default["squidRestartTriggers"]
+    assert triggers != other_clients["squidRestartTriggers"]
