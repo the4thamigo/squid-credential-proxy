@@ -120,7 +120,9 @@ in
       after = [ "network.target" ];
       wantedBy = [ "multi-user.target" ];
       serviceConfig = {
-        ExecStart = "${lib.getExe cfg.package} --host ${cfg.host} --port ${toString cfg.port}";
+        # Quoted: cfg.host is interpolated into an ExecStart line, which
+        # systemd splits on whitespace.
+        ExecStart = "${lib.getExe cfg.package} --host \"${cfg.host}\" --port ${toString cfg.port}";
         User = "sentinel-icap";
         Group = "sentinel-icap";
         EnvironmentFile = cfg.environmentFile;
@@ -150,7 +152,13 @@ in
     services.squid.validateConfig = lib.mkIf cfg.configureSquid false;
 
     environment.etc = lib.mkIf cfg.configureSquid {
-      "squid/conf.d/00-local.conf".text = "# site-local Squid overrides\n";
+      "squid/conf.d/00-local.conf".text = ''
+        # Site-local Squid overrides.
+        # The default squid.conf accepts loopback clients only. To let the
+        # internal VM network use the proxy, add `src` lines here (repeating
+        # the ACL name ORs the entries together), e.g.:
+        #   acl allowed_clients src 10.0.0.0/24
+      '';
       "squid/bin/security_file_certgen".source = "${pkgs.squid}/libexec/security_file_certgen";
       "squid/certs".source = certsDir;
     };
