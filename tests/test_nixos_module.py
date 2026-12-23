@@ -25,7 +25,7 @@ pytestmark = [
 # Evaluates the module for one of three CA configurations and prints the
 # failing assertions plus the sentinel-squid-ca script.
 EVAL_EXPRESSION = """
-{ nixpkgsPath, sentinelPath, mode, squidPort ? "", icapPort ? "", squidBind ? "" }:
+{ nixpkgsPath, sentinelPath, mode, squidPort ? "", icapPort ? "", squidBind ? "", httpInterceptPort ? "", httpsInterceptPort ? "" }:
 
 let
   fakeCert = builtins.toFile "sentinel-ca.crt" "-----BEGIN CERTIFICATE-----\\nfake\\n-----END CERTIFICATE-----\\n";
@@ -50,6 +50,10 @@ let
         if icapPort != "" then { port = builtins.fromJSON icapPort; } else {}
       ) // (
         if squidBind == "" then {} else if squidBind == "null" then { squidBindAddress = null; } else { squidBindAddress = squidBind; }
+      ) // (
+        if httpInterceptPort != "" then { squidHttpInterceptPort = builtins.fromJSON httpInterceptPort; } else {}
+      ) // (
+        if httpsInterceptPort != "" then { squidHttpsInterceptPort = builtins.fromJSON httpsInterceptPort; } else {}
       );
     };
   };
@@ -93,9 +97,14 @@ def _evaluate(
     squid_port: int | None = None,
     icap_port: int | None = None,
     squid_bind: str | None = None,
+    http_intercept_port: int | None = None,
+    https_intercept_port: int | None = None,
 ) -> dict:
     nixpkgs_path, sentinel_path = flake_paths
-    expression = tmp_path / f"eval-{mode}-{squid_port}-{icap_port}-{squid_bind}.nix"
+    expression = tmp_path / (
+        f"eval-{mode}-{squid_port}-{icap_port}-{squid_bind}-"
+        f"{http_intercept_port}-{https_intercept_port}.nix"
+    )
     expression.write_text(EVAL_EXPRESSION)
     result = subprocess.run(
         [
@@ -121,6 +130,12 @@ def _evaluate(
             "--argstr",
             "squidBind",
             "" if squid_bind is None else squid_bind,
+            "--argstr",
+            "httpInterceptPort",
+            "" if http_intercept_port is None else str(http_intercept_port),
+            "--argstr",
+            "httpsInterceptPort",
+            "" if https_intercept_port is None else str(https_intercept_port),
             str(expression),
         ],
         check=True,
@@ -187,6 +202,8 @@ def test_default_ports_are_used_in_squid_config(
 
     # Squid binds loopback only by default.
     assert "http_port 127.0.0.1:3128 ssl-bump" in config
+    assert "http_port 127.0.0.1:8080 intercept" in config
+    assert "https_port 127.0.0.1:8443 intercept ssl-bump" in config
     assert "icap://127.0.0.1:1344/sentinel" in config
 
 
@@ -200,29 +217,74 @@ def test_custom_ports_are_substituted_into_squid_config(
 
     assert _sentinel_assertions(evaluated) == []
     assert "http_port 127.0.0.1:2525 ssl-bump" in config
+    assert "http_port 127.0.0.1:8080 intercept" in config
+    assert "https_port 127.0.0.1:8443 intercept ssl-bump" in config
     assert "icap://127.0.0.1:2312/sentinel" in config
     assert "3128" not in config
     assert "1344" not in config
 
 
+def test_custom_intercept_ports_are_substituted_into_squid_config(
+    tmp_path: Path, flake_paths: tuple[str, str]
+) -> None:
+    evaluated = _evaluate(
+        tmp_path,
+        flake_paths,
+        "none",
+        http_intercept_port=18080,
+        https_intercept_port=18443,
+    )
+    config = evaluated["squidConfig"]
+
+    assert _sentinel_assertions(evaluated) == []
+    assert "http_port 127.0.0.1:18080 intercept" in config
+    assert "https_port 127.0.0.1:18443 intercept ssl-bump" in config
+    assert "http_port 127.0.0.1:8080 intercept" not in config
+    assert "https_port 127.0.0.1:8443 intercept ssl-bump" not in config
+
+
 @pytest.mark.parametrize(
     ("bind_address", "expected"),
     [
-        ("192.168.1.10", "http_port 192.168.1.10:3128 ssl-bump"),
-        ("::1", "http_port [::1]:3128 ssl-bump"),
-        ("null", "http_port 3128 ssl-bump"),
+        (
+            "192.168.1.10",
+            [
+                "http_port 192.168.1.10:3128 ssl-bump",
+                "http_port 192.168.1.10:8080 intercept",
+                "https_port 192.168.1.10:8443 intercept ssl-bump",
+            ],
+        ),
+        (
+            "::1",
+            [
+                "http_port [::1]:3128 ssl-bump",
+                "http_port [::1]:8080 intercept",
+                "https_port [::1]:8443 intercept ssl-bump",
+            ],
+        ),
+        (
+            "null",
+            [
+                "http_port 3128 ssl-bump",
+                "http_port 8080 intercept",
+                "https_port 8443 intercept ssl-bump",
+            ],
+        ),
     ],
 )
 def test_squid_bind_address(
     tmp_path: Path,
     flake_paths: tuple[str, str],
     bind_address: str,
-    expected: str,
+    expected: list[str],
 ) -> None:
     evaluated = _evaluate(tmp_path, flake_paths, "none", squid_bind=bind_address)
     config = evaluated["squidConfig"]
 
     assert _sentinel_assertions(evaluated) == []
-    assert expected in config
+    for line in expected:
+        assert line in config
     if bind_address == "null":
         assert "127.0.0.1:3128" not in config
+        assert "127.0.0.1:8080" not in config
+        assert "127.0.0.1:8443" not in config

@@ -217,18 +217,23 @@ Replacing the CA with a different one clears `/var/lib/squid/ssl_db` so Squid
 re-creates its certificate database from the new CA. Clients must trust the new
 CA (`sentinel-ca.crt`) after the swap.
 
-#### Changing the proxy port or bind address (optional)
+#### Changing the proxy ports or bind address (optional)
 
-Squid listens on `127.0.0.1:3128` by default. `squidPort` changes the port;
-`squidBindAddress` (default `127.0.0.1`) changes the address it binds to, with
-`null` meaning all interfaces. Both are rewritten into `http_port` in the
-shared `deploy/squid.conf`:
+Squid listens on `127.0.0.1:3128` for the forward proxy and on `127.0.0.1:8080`
+(HTTP) / `127.0.0.1:8443` (HTTPS) for transparent interception (see the next
+section). `squidPort` changes the forward-proxy port;
+`squidHttpInterceptPort` and `squidHttpsInterceptPort` change the intercept
+ports; `squidBindAddress` (default `127.0.0.1`) changes the address all
+listeners bind to, with `null` meaning all interfaces. All of them are
+rewritten into the shared `deploy/squid.conf`:
 
 ```nix
 services.sentinel-icap = {
   enable = true;
   environmentFile = "/run/secrets/sentinel.env";
-  squidPort = 8080;                          # default 3128
+  squidPort = 3129;                          # default 3128
+  squidHttpInterceptPort = 18080;            # default 8080
+  squidHttpsInterceptPort = 18443;           # default 8443
   squidBindAddress = null;                   # default 127.0.0.1 (loopback only)
 };
 ```
@@ -242,6 +247,47 @@ the shared config appends `http_access deny all` after it). Remote clients
 then use `http://gateway:<squidPort>`. The ICAP port (`port`, default 1344) is
 on loopback only and Squid's `icap_service` URL is rewritten to match it, so
 changing it cannot desync the two — leave it at 1344 unless it conflicts.
+
+#### Transparent interception (optional)
+
+For clients that should not know about the proxy at all, netfilter can redirect
+their outbound 80/443 traffic to Squid:
+
+```nft
+chain prerouting {
+    type nat hook prerouting priority dstnat; policy accept;
+    iifname "lan" tcp dport 80  redirect to :8080
+    iifname "lan" tcp dport 443 redirect to :8443
+}
+```
+
+Unlike mitmproxy, Squid cannot sniff whether a connection is plain HTTP or TLS
+on a single listener, so the two protocols need separate ports, configured by
+`squidHttpInterceptPort` (default `8080`, `http_port ... intercept`) and
+`squidHttpsInterceptPort` (default `8443`, `https_port ... intercept
+ssl-bump`). Set the redirect targets to whatever you configure there. Use
+`redirect` (NAT REDIRECT), not `tproxy`: Squid's `intercept` mode reads the
+original destination from conntrack (`SO_ORIGINAL_DST`) and connects there
+upstream, which is exactly what `redirect` preserves.
+
+For this to work on the gateway:
+
+- set `squidBindAddress = null` (or the LAN interface address) and open the
+  two intercept ports in `networking.firewall` — the redirect rewrites the
+  destination to a local socket, so the default loopback-only bind will not
+  receive it;
+- add the LAN subnet to `allowed_clients` in
+  `/etc/squid/conf.d/00-local.conf`, e.g.
+  `acl allowed_clients src 10.0.0.0/24` — the NAT redirect preserves the
+  client's source address, and the shared config denies non-loopback clients
+  by default;
+- install `sentinel-ca.crt` on the clients: intercepted HTTPS is bumped with
+  Squid-generated certificates, so clients see a certificate signed by the
+  sentinel CA (the same trust requirement as mitmproxy's CA).
+
+Intercepted requests go through the same ICAP REQMOD policy as forward-proxy
+requests; the policy sees the original `Host` header (or TLS SNI), so the
+allowlist and credential substitution behave identically.
 
 ### 2. Rebuild
 
@@ -298,9 +344,11 @@ vars, PAC, or system settings).
   (`host`/`port` options), reading secrets from `environmentFile`;
 - sets `services.squid.configText` to this repo's `deploy/squid.conf`
   (`ssl_bump` + the `sentinel_reqmod` ICAP service, `bypass=off`), rewriting
-  `http_port` to `<squidBindAddress>:<squidPort>` (default `127.0.0.1:3128`) and
-  the ICAP service URL to `port` (default 1344) so the shared config and the
-  options stay in sync;
+  the forward-proxy `http_port` to `<squidBindAddress>:<squidPort>` (default
+  `127.0.0.1:3128`), the intercept listeners to
+  `<squidBindAddress>:<squidHttpInterceptPort>`/`<squidHttpsInterceptPort>`
+  (default `8080`/`8443`), and the ICAP service URL to `port`
+  (default 1344) so the shared config and the options stay in sync;
 - on first boot (`sentinel-squid-ca.service`) installs the `caCert`/`caKey`
   pair if set, otherwise generates a self-signed bumping CA, in
   `/var/lib/sentinel-icap/certs` (exposed as `/etc/squid/certs`), initialises
@@ -313,10 +361,11 @@ vars, PAC, or system settings).
 `services.squid.validateConfig` is disabled for this config because the CA and
 certificate database only exist on the target machine. `services.sentinel-icap.port`
 defaults to 1344 (ICAP on loopback), `services.sentinel-icap.squidPort`
-defaults to 3128, and `services.sentinel-icap.squidBindAddress` defaults to
-`127.0.0.1` (the client-facing proxy socket is loopback-only — set it to `null`
-and open the port and ACL if clients are not on loopback); `configureSquid =
-false` leaves Squid to you.
+defaults to 3128 (forward proxy), `squidHttpInterceptPort` defaults to 8080 and
+`squidHttpsInterceptPort` defaults to 8443 (transparent intercept), and
+`services.sentinel-icap.squidBindAddress` defaults to `127.0.0.1` (all listener
+sockets are loopback-only — set it to `null` and open the ports and ACL if
+clients are not on loopback); `configureSquid = false` leaves Squid to you.
 
 ### nixpkgs Squid build (why NixOS is not the ubuntu/squid case)
 

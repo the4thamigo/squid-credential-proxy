@@ -24,10 +24,10 @@ let
   squidConfBase = builtins.readFile ../squid.conf;
 
   # deploy/squid.conf is shared verbatim with the dev container, where the
-  # ports are fixed (3128/1344) and Squid listens on all interfaces. Rewrite
-  # the two port hooks so the NixOS options below stay in sync with Squid's
-  # config, and bind the socket to squidBindAddress (loopback by default).
-  squidBind =
+  # ports are fixed (3128/8080/8443/1344) and Squid listens on all interfaces.
+  # Rewrite the port hooks so the NixOS options below stay in sync with Squid's
+  # config, and bind every listener to squidBindAddress (loopback by default).
+  bindFor = port:
     let
       address = cfg.squidBindAddress;
       host =
@@ -35,15 +35,19 @@ let
         else if lib.hasInfix ":" address then "[${address}]"
         else address;
     in
-    if host == "" then toString cfg.squidPort else "${host}:${toString cfg.squidPort}";
+    if host == "" then toString port else "${host}:${toString port}";
 
   squidConf = lib.replaceStrings
     [
       "http_port 3128 "
+      "http_port 8080 intercept"
+      "https_port 8443 intercept"
       "icap://127.0.0.1:1344/sentinel"
     ]
     [
-      "http_port ${squidBind} "
+      "http_port ${bindFor cfg.squidPort} "
+      "http_port ${bindFor cfg.squidHttpInterceptPort} intercept"
+      "https_port ${bindFor cfg.squidHttpsInterceptPort} intercept"
       "icap://127.0.0.1:${toString cfg.port}/sentinel"
     ]
     squidConfBase;
@@ -81,10 +85,38 @@ in
       type = lib.types.port;
       default = 3128;
       description = ''
-        Port for the Squid proxy (`http_port` in deploy/squid.conf: plain HTTP
-        proxying and TLS-bumped HTTPS). Only used when `configureSquid` is
-        true; open it in `networking.firewall` yourself if clients are not on
-        loopback.
+        Port for the Squid forward proxy (`http_port` in deploy/squid.conf:
+        plain HTTP proxying and TLS-bumped HTTPS via CONNECT). The transparent
+        intercept listeners use `squidHttpInterceptPort` and
+        `squidHttpsInterceptPort`; see `squidBindAddress`. Only used when
+        `configureSquid` is true; open it in `networking.firewall` yourself if
+        clients are not on loopback.
+      '';
+    };
+
+    squidHttpInterceptPort = lib.mkOption {
+      type = lib.types.port;
+      default = 8080;
+      description = ''
+        Port for the transparent plain-HTTP intercept listener (`http_port ...
+        intercept` in deploy/squid.conf). Redirect LAN port 80 here with a
+        netfilter NAT redirect (see the README's transparent interception
+        section). Squid cannot share one port between intercepted HTTP and
+        TLS, hence a separate port from `squidHttpsInterceptPort`. Only used
+        when `configureSquid` is true; open it in `networking.firewall` if
+        intercepting traffic is not loopback.
+      '';
+    };
+
+    squidHttpsInterceptPort = lib.mkOption {
+      type = lib.types.port;
+      default = 8443;
+      description = ''
+        Port for the transparent HTTPS intercept listener (`https_port ...
+        intercept ssl-bump` in deploy/squid.conf). Redirect LAN port 443 here
+        with a netfilter NAT redirect (see the README's transparent
+        interception section). Only used when `configureSquid` is true; open
+        it in `networking.firewall` if intercepting traffic is not loopback.
       '';
     };
 
@@ -93,13 +125,15 @@ in
       default = "127.0.0.1";
       example = "192.168.1.10";
       description = ''
-        Address Squid's `http_port` binds to. Defaults to loopback, so the
-        proxy socket is not reachable from the network. Set to `null` to bind
-        all interfaces, or to a specific local address to bind that interface
-        only. When not loopback, also open `squidPort` in
-        `networking.firewall` and extend `allowed_clients` in
-        `/etc/squid/conf.d/00-local.conf` (the shared `deploy/squid.conf`
-        denies non-loopback clients by ACL).
+        Address Squid's listeners (`http_port` and `https_port`) bind to.
+        Defaults to loopback, so the proxy is not reachable from the network.
+        Set to `null` to bind all interfaces, or to a specific local address to
+        bind that interface only. For transparent interception of LAN traffic
+        (netfilter `redirect` from ports 80/443 to `squidHttpInterceptPort` and
+        `squidHttpsInterceptPort`), bind a non-loopback address (`null` or the
+        LAN address), open both intercept ports in `networking.firewall`, and
+        extend `allowed_clients` in `/etc/squid/conf.d/00-local.conf` (the
+        shared `deploy/squid.conf` denies non-loopback clients by ACL).
       '';
     };
 
@@ -209,8 +243,9 @@ in
       "squid/conf.d/00-local.conf".text = ''
         # Site-local Squid overrides.
         # The default squid.conf accepts loopback clients only. To let the
-        # internal VM network use the proxy, add `src` lines here (repeating
-        # the ACL name ORs the entries together), e.g.:
+        # internal VM network use the proxy (including transparently
+        # intercepted traffic, whose source address is preserved), add `src`
+        # lines here (repeating the ACL name ORs the entries together), e.g.:
         #   acl allowed_clients src 10.0.0.0/24
       '';
       "squid/bin/security_file_certgen".source = "${pkgs.squid}/libexec/security_file_certgen";
