@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "secret_protection": {
+    "allow_paths": [
+      "deploy/dev/certs"
+    ]
+  }
+}

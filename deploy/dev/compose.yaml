@@ -1,0 +1,45 @@
+# Development Squid for testing the sentinel ICAP service.
+#
+# Host networking is required on Linux: Squid in the container has to reach the
+# ICAP service running on the host at 127.0.0.1:1344, and clients on the host
+# reach the proxy at 127.0.0.1:3128.
+#
+# Everything mutable (certificates, ssl_db, logs, spool) lives in named volumes
+# rather than host bind mounts, so the container works with rootless/remote
+# docker daemons and never needs host paths to be world-readable.
+#
+# Typical loop (from this directory):
+#   ./build.sh                          # build the image
+#   docker compose up -d                # start Squid, generating the dev CA
+#   ./export-certs.sh                   # copy CA + test-origin certs to ./certs
+#   docker compose exec squid tail -f /var/log/squid/sentinel.log
+#   docker compose down -v              # stop and wipe ssl_db/certs/logs
+
+services:
+  squid:
+    build:
+      context: ..
+      dockerfile: dev/Dockerfile
+    image: sentinel-squid:dev
+    container_name: sentinel-squid
+    network_mode: host
+    restart: unless-stopped
+    # Allowlisted hostnames the e2e tests exercise, made to resolve to the local
+    # origin (Squid reads them via ``hosts_file /etc/hosts`` in 00-dev.conf).
+    extra_hosts:
+      - "api.fireworks.ai:127.0.0.1"
+      - "github.com:127.0.0.1"
+      - "gitlab.com:127.0.0.1"
+      - "registry-1.docker.io:127.0.0.1"
+      - "mcp.atlassian.com:127.0.0.1"
+    volumes:
+      - squid-certs:/etc/squid/certs
+      - squid-ssl-db:/var/lib/squid/ssl_db
+      - squid-spool:/var/spool/squid
+      - squid-logs:/var/log/squid
+
+volumes:
+  squid-certs:
+  squid-ssl-db:
+  squid-spool:
+  squid-logs:
