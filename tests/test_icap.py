@@ -146,7 +146,6 @@ def test_parse_envelope_reqmod_without_body():
     assert envelope.service == "/sentinel"
     assert envelope.version == "ICAP/1.0"
     assert envelope.allow_204 is True
-    assert envelope.preview == 0
     assert envelope.head_section() == ("req-hdr", len(REQUEST_HEAD))
     assert envelope.has_body() is False
 
@@ -172,7 +171,6 @@ def test_parse_envelope_options():
     assert envelope.method == "OPTIONS"
     assert envelope.encapsulated == {}
     assert envelope.allow_204 is False
-    assert envelope.preview is None
 
 
 def test_parse_envelope_requires_host():
@@ -361,7 +359,6 @@ def test_parses_real_squid_options():
     assert envelope.service == "/sentinel"
     assert envelope.encapsulated == {}
     assert envelope.allow_204 is False
-    assert envelope.preview is None
 
 
 def test_parses_real_squid_get_reqmod():
@@ -370,7 +367,6 @@ def test_parses_real_squid_get_reqmod():
 
     assert envelope.method == "REQMOD"
     assert envelope.allow_204 is True
-    assert envelope.preview is None
     assert envelope.has_body() is False
     assert envelope.head_section() == ("req-hdr", len(squid_wire.GET_HEAD))
 

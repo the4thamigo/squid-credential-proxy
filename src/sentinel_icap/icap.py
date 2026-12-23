@@ -143,16 +143,6 @@ class Envelope:
         allow = self.headers.get("Allow") or ""
         return "204" in {token.strip() for token in allow.split(",")}
 
-    @property
-    def preview(self) -> int | None:
-        raw = self.headers.get("Preview")
-        if raw is None:
-            return None
-        try:
-            return int(raw)
-        except ValueError:
-            raise IcapError(400, f"invalid Preview header: {raw!r}") from None
-
     def head_section(self) -> tuple[str, int]:
         """Return ``(section_name, length)`` of the encapsulated HTTP head.
 
@@ -167,7 +157,8 @@ class Envelope:
         return "", 0
 
     def has_body(self) -> bool:
-        return any(name in ("req-body", "res-body") for name in self.encapsulated)
+        # REQMOD carries a request body; this service never sees res-body.
+        return "req-body" in self.encapsulated
 
 
 def parse_envelope(raw: bytes) -> Envelope:

@@ -473,7 +473,7 @@ def test_unlisted_host_allows_get_but_blocks_post(deployment: Deployment) -> Non
         body=b"data",
     )
     assert post_status == 403
-    assert b"method POST requires authentication" in body
+    assert b"method POST is not allowed for unlisted hosts" in body
 
 
 # --- last on purpose: leaves the essential ICAP service down ----------------

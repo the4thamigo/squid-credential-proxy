@@ -102,8 +102,10 @@ class IcapConnection:
             await self.handle_reqmod(envelope)
         else:
             await self.write_error(405)
-            return False
 
+        # Errors do not force the connection closed; only the peer's
+        # Connection header does. Framing-broken states raise IcapError, which
+        # serve() answers and closes on.
         return (envelope.headers.get("Connection") or "").lower() != "close"
 
     async def handle_options(self, envelope: icap.Envelope) -> None:
@@ -185,21 +187,24 @@ class IcapConnection:
 
     async def read_chunk(self) -> bytes | None:
         """Read one chunk of the encapsulated body; None at end of body."""
-        line = await self.reader.readuntil(b"\r\n")
-        size_field = line[:-2].split(b";", 1)[0]
         try:
-            size = int(size_field, 16)
-        except ValueError:
-            raise icap.IcapError(
-                400, f"malformed chunk size: {size_field!r}"
-            ) from None
+            line = await self.reader.readuntil(b"\r\n")
+            size_field = line[:-2].split(b";", 1)[0]
+            try:
+                size = int(size_field, 16)
+            except ValueError:
+                raise icap.IcapError(
+                    400, f"malformed chunk size: {size_field!r}"
+                ) from None
 
-        if size == 0:
-            # Consume optional trailers up to the terminating blank line.
-            while True:
-                trailer = await self.reader.readuntil(b"\r\n")
-                if trailer == b"\r\n":
-                    return None
+            if size == 0:
+                # Consume optional trailers up to the terminating blank line.
+                while True:
+                    trailer = await self.reader.readuntil(b"\r\n")
+                    if trailer == b"\r\n":
+                        return None
+        except asyncio.LimitOverrunError:
+            raise icap.IcapError(400, "oversized chunk-size or trailer line") from None
 
         data = await self.reader.readexactly(size)
         await self.reader.readexactly(2)  # the chunk's trailing CRLF

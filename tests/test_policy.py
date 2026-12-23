@@ -257,7 +257,9 @@ def test_unknown_host_safe_method_forwarded():
 def test_unknown_host_unsafe_method_blocked():
     decision = decide_for(host="example.com", method="POST")
 
-    assert_blocked(decision, reason_contains="method POST requires authentication")
+    assert_blocked(
+        decision, reason_contains="method POST is not allowed for unlisted hosts"
+    )
 
 
 def test_allow_anonymous_unauthenticated_request_forwarded():
@@ -301,7 +303,7 @@ def test_opencode_subdomain_does_not_match(monkeypatch):
     )
 
     assert_forwarded(get)
-    assert_blocked(post, reason_contains="method POST requires authentication")
+    assert_blocked(post, reason_contains="method POST is not allowed for unlisted hosts")
 
 
 # --- ICAP-specific edge cases -----------------------------------------------

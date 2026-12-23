@@ -69,6 +69,47 @@ def test_respmod_rejected_405():
     assert response.status == 405
 
 
+def test_respmod_error_keeps_connection_usable():
+    """A 405 does not poison the connection; the next transaction still works."""
+    requests = (
+        build_request(method="RESPMOD", service="sentinel")
+        + build_request(method="OPTIONS", http_head=None)
+    )
+
+    async def scenario():
+        server = await start_server(Config(port=0))
+        port = server.sockets[0].getsockname()[1]
+        try:
+            reader, writer = await asyncio.open_connection("127.0.0.1", port)
+            try:
+                writer.write(requests)
+                await writer.drain()
+                first = await asyncio.wait_for(read_response(reader), 5.0)
+                second = await asyncio.wait_for(read_response(reader), 5.0)
+            finally:
+                writer.close()
+        finally:
+            server.close()
+            await server.wait_closed()
+        return first, second
+
+    first, second = asyncio.run(scenario())
+
+    assert first.status == 405
+    assert second.status == 200
+
+
+def test_oversized_chunk_size_line_gets_400():
+    """A chunk-size line with no CRLF within the reader limit is a 400, not 500."""
+    head = http_request_head(method="POST", host="example.com")
+    envelope = build_request_head(http_head=head, has_body=True, allow_204=False)
+    garbage = b"1" * (64 * 1024 + 16)  # over MAX_HEAD_BYTES, no CRLF anywhere
+
+    [response] = asyncio.run(roundtrip(envelope + garbage))
+
+    assert response.status == 400
+
+
 # --- REQMOD decisions -------------------------------------------------------
 
 
@@ -199,7 +240,7 @@ def test_unknown_host_unsafe_method_blocked():
 
     assert response.status == 200
     assert response.sections["res-hdr"].startswith(b"HTTP/1.1 403 Forbidden\r\n")
-    assert b"method POST requires authentication" in response.sections["res-body"]
+    assert b"method POST is not allowed for unlisted hosts" in response.sections["res-body"]
 
 
 def test_unknown_host_safe_method_passes():
@@ -328,7 +369,9 @@ def test_block_with_body_drains_and_answers_403():
     )
 
     assert response.sections["res-hdr"].startswith(b"HTTP/1.1 403 Forbidden\r\n")
-    assert b"method POST requires authentication" in response.sections["res-body"]
+    assert (
+        b"method POST is not allowed for unlisted hosts" in response.sections["res-body"]
+    )
 
 
 def test_body_is_streamed_not_buffered():
@@ -511,7 +554,10 @@ def test_logs_block_reason(caplog):
     asyncio.run(roundtrip(build_request(http_head=head)))
 
     messages = [record.getMessage() for record in caplog.records]
-    assert any("block (method POST requires authentication)" in m for m in messages)
+    assert any(
+        "block (method POST is not allowed for unlisted hosts)" in m
+        for m in messages
+    )
 
 
 # --- istag ------------------------------------------------------------------

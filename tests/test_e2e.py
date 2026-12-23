@@ -398,7 +398,7 @@ def test_unlisted_host_allows_get_but_blocks_post(stack):
     )
 
     assert post_status == 403
-    assert b"method POST requires authentication" in body
+    assert b"method POST is not allowed for unlisted hosts" in body
     assert len(stack.origin.requests) == before + 1  # never reached the origin
 
 

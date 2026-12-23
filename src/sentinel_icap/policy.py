@@ -379,7 +379,12 @@ def decide(method: str, host: str, headers: HeaderSource) -> Decision:
     )
 
     if entry is None:
-        return enforce_safe_methods(method)
+        # No credential strategy could ever apply, so the wording differs
+        # from the allowlisted-host case below: authenticating would not
+        # help, the host itself is outside the allowlist.
+        if method not in SAFE_METHODS:
+            return Block(f"method {method} is not allowed for unlisted hosts")
+        return Pass()
 
     watched = {DEFAULT_AUTH_HEADER} | {
         strategy_header(strategy) for strategy in entry["auth"]
