@@ -28,8 +28,8 @@ service keeps only the decision logic.
 | Anything else | forward only safe methods (`GET/HEAD/OPTIONS/TRACE`), else 403 |
 | `CONNECT` | always forwarded (it only builds the tunnel; Squid decrypts inside it and sends the real requests through ICAP) |
 
-The allowlist (host pattern, sentinel, env var) lives in
-`src/sentinel_icap/policy.py`.
+The allowlist (host pattern, sentinel, env var) lives in `policy.toml`; the
+decision logic lives in `src/sentinel_icap/policy.py`.
 
 ### Environment variables the policy substitutes
 
@@ -40,11 +40,41 @@ The allowlist (host pattern, sentinel, env var) lives in
 They must be in the environment of the **ICAP service** process (never in the
 Nix store — use an environment file from your secret store).
 
+## Adding a credential-protected endpoint
+
+Append a host entry to `policy.toml` (or your own file passed with
+`--config`). The label in `[hosts."<label>"]` only names the entry in error
+messages; `pattern` is the regex matched against the whole lowercase `Host`
+header, so dots must be escaped:
+
+```toml
+[hosts."newsite"]
+pattern = '^api\.newsite\.com$'
+auth = [
+  { type = "bearer", sentinel = "cs-newsite", env = "NEWSITE_API_KEY" },
+]
+```
+
+- `type` is `bearer` (`Authorization: Bearer cs-…`), `basic` (the Basic
+  password is the sentinel) or `raw` (an API-key header whose entire value is
+  the sentinel — add `header = "x-api-key"` when it is not `Authorization`).
+- Add the real secret as `NEWSITE_API_KEY` to the ICAP service's environment
+  (dev shell or the NixOS `environmentFile`). Requests matching the sentinel
+  are blocked while the variable is unset, and the 403 names the variable.
+- Restart the service to pick up the change: re-run `sentinel-icap` in dev, or
+  on NixOS run `sudo nixos-rebuild switch --flake .#gateway`. The service
+  validates the file at startup and refuses to start on a typo.
+- Optional host keys: `allow_anonymous = true` forwards requests without an
+  auth header (with `auth = []` any auth header still blocks because it matches
+  no strategy); `allow_passthru = true` forwards a non-matching auth header
+  instead of blocking it. Both default to `false`.
+
 ## Layout
 
 | Path | What it is |
 | --- | --- |
-| `src/sentinel_icap/policy.py` | pure decision logic: allowlist, strategies, block rules |
+| `policy.toml` | allowlist: host patterns, credential strategies, env var names |
+| `src/sentinel_icap/policy.py` | decision logic and the TOML policy loader |
 | `src/sentinel_icap/icap.py` | ICAP/1.0 wire format (REQMOD/OPTIONS parse, response build) |
 | `src/sentinel_icap/server.py` | asyncio ICAP server (streaming, keep-alive, logging) |
 | `src/sentinel_icap/__main__.py` | `sentinel-icap` entry point |
@@ -58,11 +88,13 @@ Nix store — use an environment file from your secret store).
 ## Running the ICAP service
 
 ```sh
-uv run sentinel-icap --port 1344          # or: uv run python -m sentinel_icap
+uv run sentinel-icap --config policy.toml --port 1344
+# or: uv run python -m sentinel_icap --config policy.toml
 ```
 
-Options: `--host` (default `127.0.0.1`), `--port` (1344), `--service`
-(`sentinel`), `--log-level` (INFO). It binds to loopback by design: ICAP has no
+Options: `--config` (path to the allowlist; required, or set
+`SENTINEL_ICAP_CONFIG`), `--host` (default `127.0.0.1`), `--port` (1344),
+`--service` (`sentinel`), `--log-level` (INFO). It binds to loopback by design: ICAP has no
 authentication and the process handles secrets, so it must not be reachable
 from the network.
 
@@ -81,7 +113,7 @@ docker compose up -d       # start Squid (generates the throwaway dev CA)
 ./export-certs.sh          # copy sentinel-ca.crt + origin.pem to ./certs
 
 # in another terminal, from the repo root:
-FIREWORKS_API_KEY=... uv run sentinel-icap
+FIREWORKS_API_KEY=... uv run sentinel-icap --config policy.toml
 ```
 
 The container uses host networking (it reaches the ICAP service at
@@ -182,6 +214,13 @@ pick up newer commits, or pin an explicit revision/tag in the URL
 (`FIREWORKS_API_KEY=...`, `GITHUB_TOKEN=...`, ...). systemd reads it as root
 before dropping to the `sentinel-icap` user, so `0400 root:root` is enough.
 With sops-nix/agenix, point `environmentFile` at the file those generate.
+
+`policyFile` selects the TOML allowlist and defaults to this repo's
+`policy.toml`. Pass a Nix path literal (`policyFile = ./policy.toml;`) to use
+your own table; it is copied into the Nix store and passed via `--config`, so
+editing it changes the store path and restarts `sentinel-icap` on the next
+switch. The file must not contain secrets — it only names the environment
+variables in `environmentFile`.
 
 Squid accepts loopback clients only by default (`allowed_clients` in
 `deploy/squid.conf`) and the module binds Squid to `127.0.0.1`, so no firewall
@@ -364,7 +403,8 @@ vars, PAC, or system settings).
 ### What the module does
 
 - runs `sentinel-icap` as the `sentinel-icap` system user on `127.0.0.1:1344`
-  (`host`/`port` options), reading secrets from `environmentFile`;
+  (`host`/`port` options), reading secrets from `environmentFile` and the
+  allowlist from `policyFile` (`--config`);
 - sets `services.squid.configText` to this repo's `deploy/squid.conf`
   (`ssl_bump` + the `sentinel_reqmod` ICAP service, `bypass=off`), rewriting
   the forward-proxy `http_port` to `<squidBindAddress>:<squidPort>` (default

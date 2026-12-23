@@ -1,12 +1,33 @@
-"""Unit tests for sentinel_icap.policy: the decision rules."""
+"""Unit tests for sentinel_icap.policy: the decision rules and the loader."""
 
 import base64
-import re
+from pathlib import Path
 
 import pytest
+from support import POLICY_FILE, repo_policy
 
 from sentinel_icap import policy
-from sentinel_icap.policy import Block, Pass, Rewrite, block_body, decide
+from sentinel_icap.policy import (
+    Block,
+    Pass,
+    Policy,
+    PolicyError,
+    Rewrite,
+    block_body,
+    load_policy,
+    normalize_host,
+    parse_policy,
+)
+
+POLICY = repo_policy()
+
+RAW_HOST_TOML = """
+[hosts."rawtest"]
+pattern = '^(?:[^.]+\\.)*rawtest\\.example$'
+auth = [
+  { type = "raw", header = "x-api-key", sentinel = "cs-rawtest", env = "RAWTEST_API_KEY" },
+]
+"""
 
 
 class Headers:
@@ -30,8 +51,9 @@ def decide_for(
     method: str = "GET",
     host: str = "example.com",
     headers: dict[str, str] | None = None,
+    policy_obj: Policy = POLICY,
 ) -> policy.Decision:
-    return decide(method, host, Headers(headers))
+    return policy_obj.decide(method, host, Headers(headers))
 
 
 def basic_header(username: str, password: str) -> str:
@@ -130,65 +152,63 @@ def test_gitlab_sentinel_regression(monkeypatch):
 
 
 @pytest.fixture
-def raw_host(monkeypatch):
-    """Register a test-only host whose credential lives in x-api-key."""
-    monkeypatch.setitem(
-        policy.ALLOWED_HOSTS,
-        "rawtest",
-        {
-            "pattern": re.compile(r"^(?:[^.]+\.)*rawtest\.example$"),
-            "auth": [
-                {
-                    "type": "raw",
-                    "header": "x-api-key",
-                    "sentinel": "cs-rawtest",
-                    "environment": "RAWTEST_API_KEY",
-                },
-            ],
-        },
-    )
+def raw_policy() -> Policy:
+    """A policy whose only host takes its credential in x-api-key."""
+    return parse_policy(RAW_HOST_TOML, source="raw-test.toml")
 
 
-def test_raw_header_substitution(raw_host, monkeypatch):
-    monkeypatch.setenv("RAWTEST_API_KEY", "real-rawtest-secret")
-
-    decision = decide_for(host="rawtest.example", headers={"x-api-key": "cs-rawtest"})
-
-    assert_rewritten(decision, "x-api-key", "real-rawtest-secret")
-
-
-def test_raw_header_matches_despite_surrounding_whitespace(raw_host, monkeypatch):
+def test_raw_header_substitution(raw_policy, monkeypatch):
     monkeypatch.setenv("RAWTEST_API_KEY", "real-rawtest-secret")
 
     decision = decide_for(
-        host="rawtest.example", headers={"x-api-key": " cs-rawtest "}
+        policy_obj=raw_policy,
+        host="rawtest.example",
+        headers={"x-api-key": "cs-rawtest"},
     )
 
     assert_rewritten(decision, "x-api-key", "real-rawtest-secret")
 
 
-def test_raw_header_unmatched_value_blocked(raw_host, monkeypatch):
+def test_raw_header_matches_despite_surrounding_whitespace(raw_policy, monkeypatch):
     monkeypatch.setenv("RAWTEST_API_KEY", "real-rawtest-secret")
 
     decision = decide_for(
-        host="rawtest.example", headers={"x-api-key": "random-garbage"}
+        policy_obj=raw_policy,
+        host="rawtest.example",
+        headers={"x-api-key": " cs-rawtest "},
+    )
+
+    assert_rewritten(decision, "x-api-key", "real-rawtest-secret")
+
+
+def test_raw_header_unmatched_value_blocked(raw_policy, monkeypatch):
+    monkeypatch.setenv("RAWTEST_API_KEY", "real-rawtest-secret")
+
+    decision = decide_for(
+        policy_obj=raw_policy,
+        host="rawtest.example",
+        headers={"x-api-key": "random-garbage"},
     )
 
     assert_blocked(decision)
 
 
-def test_raw_header_host_without_auth_headers_anonymous_rules(raw_host):
+def test_raw_header_host_without_auth_headers_anonymous_rules(raw_policy):
     # No allow_anonymous on the test entry: unauthenticated GET is forwarded
     # by the safe-method rule, not the strategy.
-    decision = decide_for(host="rawtest.example")
+    decision = decide_for(policy_obj=raw_policy, host="rawtest.example")
 
     assert_forwarded(decision)
 
 
-def test_raw_header_missing_environment_blocked_and_named(raw_host, monkeypatch):
+def test_raw_header_missing_environment_blocked_and_named(raw_policy, monkeypatch):
     monkeypatch.delenv("RAWTEST_API_KEY", raising=False)
 
-    decision = decide_for(host="rawtest.example", headers={"x-api-key": "cs-rawtest"})
+    decision = decide_for(
+        policy_obj=raw_policy,
+        host="rawtest.example",
+        headers={"x-api-key": "cs-rawtest"},
+    )
 
     block = assert_blocked(decision, reason_contains="RAWTEST_API_KEY")
     assert "RAWTEST_API_KEY" in block_body("POST", "rawtest.example", block.reason).decode()
@@ -242,7 +262,7 @@ def test_google_authorization_header_blocked():
 
 
 def test_no_host_blocked():
-    decision = decide("GET", "", Headers())
+    decision = POLICY.decide("GET", "", Headers())
 
     assert_blocked(decision, reason_contains="no host")
 
@@ -320,10 +340,14 @@ def test_lowercase_header_name_matches_strategy(monkeypatch):
     assert_rewritten(decision, "Authorization", "Bearer real-fireworks-secret")
 
 
-def test_lowercase_raw_header_name_matches_strategy(raw_host, monkeypatch):
+def test_lowercase_raw_header_name_matches_strategy(raw_policy, monkeypatch):
     monkeypatch.setenv("RAWTEST_API_KEY", "real-rawtest-secret")
 
-    decision = decide_for(host="rawtest.example", headers={"X-API-KEY": "cs-rawtest"})
+    decision = decide_for(
+        policy_obj=raw_policy,
+        host="rawtest.example",
+        headers={"X-API-KEY": "cs-rawtest"},
+    )
 
     assert_rewritten(decision, "x-api-key", "real-rawtest-secret")
 
@@ -340,7 +364,7 @@ def test_duplicate_auth_headers_are_joined(monkeypatch):
     headers = Duplicates({"Authorization": "Bearer cs-fireworks"})
     headers._items.append(("Authorization", "Bearer cs-fireworks"))
 
-    assert_blocked(decide("GET", "fireworks.ai", headers))
+    assert_blocked(POLICY.decide("GET", "fireworks.ai", headers))
 
 
 def test_connect_method_passes_through():
@@ -362,15 +386,15 @@ def test_connect_method_passes_through():
     ],
 )
 def test_normalize_host(authority, expected):
-    assert policy.normalize_host(authority) == expected
+    assert normalize_host(authority) == expected
 
 
 def test_host_with_port_decides_like_bare_host(monkeypatch):
     monkeypatch.setenv("FIREWORKS_API_KEY", "real-fireworks-secret")
 
-    decision = decide(
+    decision = POLICY.decide(
         "GET",
-        policy.normalize_host("api.fireworks.ai:443"),
+        normalize_host("api.fireworks.ai:443"),
         Headers({"Authorization": "Bearer cs-fireworks"}),
     )
 
@@ -386,3 +410,199 @@ def test_http_vs_https_scheme_does_not_matter(monkeypatch):
     )
 
     assert_rewritten(decision, "Authorization", "Bearer real-github-token")
+
+
+# --- loading the shipped policy file ----------------------------------------
+
+
+def test_shipped_policy_declares_every_host():
+    names = [rule.name for rule in POLICY.hosts]
+
+    assert names == [
+        "fireworks.ai",
+        "openrouter.ai",
+        "cloudflare",
+        "opencode",
+        "github.com",
+        "githubcopilot.com",
+        "gitlab.com",
+        "context7.com",
+        "atlassian",
+        "exa",
+        "docker",
+        "google.com",
+        "snap",
+        "gandalf",
+    ]
+
+
+def test_load_policy_reads_a_file(tmp_path: Path):
+    path = tmp_path / "policy.toml"
+    path.write_text(RAW_HOST_TOML)
+
+    loaded = load_policy(path)
+
+    assert [rule.name for rule in loaded.hosts] == ["rawtest"]
+
+
+def test_load_policy_missing_file_raises_policy_error(tmp_path: Path):
+    with pytest.raises(PolicyError, match="cannot read policy file"):
+        load_policy(tmp_path / "missing.toml")
+
+
+# --- parsing and validation -------------------------------------------------
+
+
+def test_parse_minimal_entry_defaults(monkeypatch):
+    parsed = parse_policy(RAW_HOST_TOML, source="test.toml")
+    [rule] = parsed.hosts
+
+    assert rule.name == "rawtest"
+    assert rule.pattern.pattern == r"^(?:[^.]+\.)*rawtest\.example$"
+    assert rule.allow_anonymous is False
+    assert rule.allow_passthru is False
+    assert len(rule.auth) == 1
+
+    strategy = rule.auth[0]
+    assert strategy.type == "raw"
+    assert strategy.sentinel == "cs-rawtest"
+    assert strategy.environment == "RAWTEST_API_KEY"
+    assert strategy.header == "x-api-key"
+
+
+def test_parse_default_header_is_authorization():
+    parsed = parse_policy(
+        """
+        [hosts."example"]
+        pattern = '^example\\\\.com$'
+        auth = [
+          { type = "bearer", sentinel = "cs-example", env = "EXAMPLE_API_KEY" },
+        ]
+        """
+    )
+
+    assert parsed.hosts[0].auth[0].header == "Authorization"
+
+
+def test_parse_empty_policy_has_no_hosts():
+    assert parse_policy("").hosts == ()
+
+
+def test_parse_invalid_toml_reports_source():
+    with pytest.raises(PolicyError, match=r"test\.toml: invalid TOML"):
+        parse_policy("[hosts.", source="test.toml")
+
+
+def test_parse_unknown_top_level_key():
+    with pytest.raises(PolicyError, match="unknown key 'host'"):
+        parse_policy("host = 1")
+
+
+def test_parse_unknown_host_key_names_host_and_key():
+    with pytest.raises(
+        PolicyError, match=r'\[hosts\."example"\]: unknown key \'sentinal\''
+    ):
+        parse_policy(
+            """
+            [hosts."example"]
+            pattern = '^example\\\\.com$'
+            auth = []
+            sentinal = "typo"
+            """
+        )
+
+
+def test_parse_missing_pattern():
+    with pytest.raises(PolicyError, match="missing required key 'pattern'"):
+        parse_policy('[hosts."example"]\nauth = []\n')
+
+
+def test_parse_missing_auth():
+    with pytest.raises(PolicyError, match="missing required key 'auth'"):
+        parse_policy("[hosts.\"example\"]\npattern = '^example\\\\.com$'\n")
+
+
+def test_parse_invalid_pattern():
+    with pytest.raises(PolicyError, match="invalid 'pattern'"):
+        parse_policy(
+            "[hosts.\"example\"]\npattern = '^example('\nauth = []\n"
+        )
+
+
+def test_parse_empty_pattern_rejected():
+    with pytest.raises(PolicyError, match="'pattern' must be a non-empty string"):
+        parse_policy("[hosts.\"example\"]\npattern = ''\nauth = []\n")
+
+
+def test_parse_unknown_strategy_type():
+    with pytest.raises(PolicyError, match="'type' must be one of basic, bearer, raw"):
+        parse_policy(
+            """
+            [hosts."example"]
+            pattern = '^example\\\\.com$'
+            auth = [
+              { type = "digest", sentinel = "cs-example", env = "EXAMPLE_API_KEY" },
+            ]
+            """
+        )
+
+
+@pytest.mark.parametrize("key", ["sentinel", "env"])
+def test_parse_missing_strategy_key(key):
+    entry = {"type": "bearer", "sentinel": "cs-example", "env": "EXAMPLE_API_KEY"}
+    del entry[key]
+    inline = ", ".join(f'{k} = "{v}"' for k, v in entry.items())
+    with pytest.raises(PolicyError, match=f"missing required key '{key}'"):
+        parse_policy(
+            f"""
+            [hosts."example"]
+            pattern = '^example\\\\.com$'
+            auth = [ {{ {inline} }} ]
+            """
+        )
+
+
+def test_parse_auth_must_be_an_array():
+    with pytest.raises(PolicyError, match="'auth' must be an array of strategies"):
+        parse_policy(
+            """
+            [hosts."example"]
+            pattern = '^example\\\\.com$'
+            auth = { type = "bearer", sentinel = "cs-example", env = "EXAMPLE_API_KEY" }
+            """
+        )
+
+
+def test_parse_booleans_must_be_boolean():
+    with pytest.raises(PolicyError, match="'allow_anonymous' must be a boolean"):
+        parse_policy(
+            """
+            [hosts."example"]
+            pattern = '^example\\\\.com$'
+            auth = []
+            allow_anonymous = "yes"
+            """
+        )
+
+
+# --- istag ------------------------------------------------------------------
+
+
+def test_istag_is_stable_and_derived_from_policy():
+    policy_a = parse_policy(RAW_HOST_TOML)
+    policy_b = parse_policy(RAW_HOST_TOML)
+
+    assert policy_a.istag() == policy_b.istag()
+
+    changed = parse_policy(
+        """
+        [hosts."rawtest"]
+        pattern = '^rawtest\\\\.example$'
+        auth = []
+        """
+    )
+    assert changed.istag() != policy_a.istag()
+
+
+def test_shipped_policy_file_exists():
+    assert POLICY_FILE.is_file()

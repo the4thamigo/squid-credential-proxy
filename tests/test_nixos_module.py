@@ -25,7 +25,7 @@ pytestmark = [
 # Evaluates the module for one of three CA configurations and prints the
 # failing assertions plus the sentinel-squid-ca script.
 EVAL_EXPRESSION = """
-{ nixpkgsPath, sentinelPath, mode, squidPort ? "", icapPort ? "", squidBind ? "", httpInterceptPort ? "", httpsInterceptPort ? "", allowedClients ? "" }:
+{ nixpkgsPath, sentinelPath, mode, squidPort ? "", icapPort ? "", squidBind ? "", httpInterceptPort ? "", httpsInterceptPort ? "", allowedClients ? "", useCustomPolicy ? "" }:
 
 let
   fakeCert = builtins.toFile "sentinel-ca.crt" "-----BEGIN CERTIFICATE-----\\nfake\\n-----END CERTIFICATE-----\\n";
@@ -56,6 +56,8 @@ let
         if httpsInterceptPort != "" then { squidHttpsInterceptPort = builtins.fromJSON httpsInterceptPort; } else {}
       ) // (
         if allowedClients != "" then { allowedClients = builtins.fromJSON allowedClients; } else {}
+      ) // (
+        if useCustomPolicy == "1" then { policyFile = ./custom-policy.toml; } else {}
       );
     };
   };
@@ -67,6 +69,8 @@ in
   squidConfig = cfg.services.squid.configText;
   localConf = cfg.environment.etc."squid/conf.d/00-local.conf".text;
   squidRestartTriggers = map toString cfg.systemd.services.squid.restartTriggers;
+  execStart = cfg.systemd.services.sentinel-icap.serviceConfig.ExecStart;
+  policyFile = "${cfg.services.sentinel-icap.policyFile}";
   paths = { cert = "${fakeCert}"; key = "${fakeKey}"; };
 }
 """
@@ -104,12 +108,18 @@ def _evaluate(
     http_intercept_port: int | None = None,
     https_intercept_port: int | None = None,
     allowed_clients: list[str] | None = None,
+    custom_policy: bool = False,
 ) -> dict:
     nixpkgs_path, sentinel_path = flake_paths
     clients_slug = "acl" if allowed_clients else "noacl"
+    policy_slug = "custom-policy" if custom_policy else "default-policy"
+    if custom_policy:
+        (tmp_path / "custom-policy.toml").write_text(
+            '[hosts."custom.example"]\npattern = \'^custom\\.example$\'\nauth = []\n'
+        )
     expression = tmp_path / (
         f"eval-{mode}-{squid_port}-{icap_port}-{squid_bind}-"
-        f"{http_intercept_port}-{https_intercept_port}-{clients_slug}.nix"
+        f"{http_intercept_port}-{https_intercept_port}-{clients_slug}-{policy_slug}.nix"
     )
     expression.write_text(EVAL_EXPRESSION)
     result = subprocess.run(
@@ -145,6 +155,9 @@ def _evaluate(
             "--argstr",
             "allowedClients",
             "" if allowed_clients is None else json.dumps(allowed_clients),
+            "--argstr",
+            "useCustomPolicy",
+            "1" if custom_policy else "",
             str(expression),
         ],
         check=True,
@@ -319,6 +332,30 @@ def test_default_local_squid_config_omits_allowed_clients_acl(
     evaluated = _evaluate(tmp_path, flake_paths, "none")
 
     assert "acl allowed_clients" not in evaluated["localConf"]
+
+
+def test_default_policy_file_is_passed_to_the_service(
+    tmp_path: Path, flake_paths: tuple[str, str]
+) -> None:
+    evaluated = _evaluate(tmp_path, flake_paths, "none")
+
+    assert _sentinel_assertions(evaluated) == []
+    assert evaluated["policyFile"].startswith("/nix/store/")
+    assert evaluated["policyFile"].endswith("policy.toml")
+    assert f"--config {evaluated['policyFile']}" in evaluated["execStart"]
+
+
+def test_custom_policy_file_is_copied_to_the_store(
+    tmp_path: Path, flake_paths: tuple[str, str]
+) -> None:
+    default = _evaluate(tmp_path, flake_paths, "none")
+    custom = _evaluate(tmp_path, flake_paths, "none", custom_policy=True)
+
+    assert _sentinel_assertions(custom) == []
+    assert custom["policyFile"].startswith("/nix/store/")
+    assert custom["policyFile"].endswith("custom-policy.toml")
+    assert custom["policyFile"] != default["policyFile"]
+    assert f"--config {custom['policyFile']}" in custom["execStart"]
 
 
 def test_allowed_clients_change_restarts_squid(

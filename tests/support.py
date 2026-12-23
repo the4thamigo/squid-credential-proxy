@@ -8,8 +8,18 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from sentinel_icap.icap import CHUNK_TERMINATOR, encode_chunk
+from sentinel_icap.policy import Policy, load_policy
+
+REPO = Path(__file__).resolve().parent.parent
+POLICY_FILE = REPO / "policy.toml"
+
+
+def repo_policy() -> Policy:
+    """The shipped policy.toml, loaded the same way the service loads it."""
+    return load_policy(POLICY_FILE)
 
 
 @dataclass
@@ -162,7 +172,7 @@ async def roundtrip(
     """Send one or more requests on a single connection and read the replies."""
     from sentinel_icap.server import Config, start_server
 
-    server = await start_server(config or Config(port=0))
+    server = await start_server(config or Config(policy=repo_policy(), port=0))
     port = server.sockets[0].getsockname()[1]
     try:
         reader, writer = await asyncio.open_connection("127.0.0.1", port)

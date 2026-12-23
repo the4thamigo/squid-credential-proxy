@@ -1,0 +1,112 @@
+# sentinel policy — allowlisted hosts and credential substitution strategies.
+#
+# Each [hosts."<label>"] entry is a host rule. The label is only used in error
+# messages and logs.
+#
+#   pattern          Python regex matched against the whole lowercase Host
+#                    header (port stripped). Required.
+#   auth             List of credential strategies (see below). Required; use
+#                    `auth = []` for a host that must not receive credentials.
+#   allow_anonymous  Forward requests without an auth header instead of
+#                    applying the safe-method rule (default false).
+#   allow_passthru   Forward a present auth header that matched no strategy
+#                    instead of blocking it (default false).
+#
+# Strategy keys:
+#   type      "bearer" | "basic" | "raw"                    (required)
+#   sentinel  placeholder the client sends                  (required)
+#   env       environment variable holding the real secret  (required)
+#   header    request header to match and rewrite    (default "Authorization")
+#
+# Secrets are never stored here: `env` only names the environment variable the
+# ICAP service reads its value from.
+
+[hosts."fireworks.ai"]
+pattern = '^(?:[^.]+\.)*fireworks\.ai$'
+auth = [
+  { type = "bearer", sentinel = "cs-fireworks", env = "FIREWORKS_API_KEY" },
+  { type = "raw", header = "x-api-key", sentinel = "cs-fireworks", env = "FIREWORKS_API_KEY" },
+]
+
+[hosts."openrouter.ai"]
+pattern = '^(?:[^.]+\.)*openrouter\.ai$'
+auth = [
+  { type = "bearer", sentinel = "cs-openrouter", env = "OPENROUTER_API_KEY" },
+]
+
+[hosts."cloudflare"]
+pattern = '^(?:api|mcp)\.cloudflare\.com$'
+auth = [
+  { type = "bearer", sentinel = "cs-cloudflare", env = "CLOUDFLARE_API_TOKEN" },
+]
+
+[hosts."opencode"]
+pattern = '^opencode\.ai$'
+auth = [
+  { type = "bearer", sentinel = "cs-opencode", env = "OPENCODE_API_KEY" },
+  { type = "raw", header = "x-api-key", sentinel = "cs-opencode", env = "OPENCODE_API_KEY" },
+]
+
+[hosts."github.com"]
+pattern = '^(?:[^.]+\.)*github\.com$'
+allow_anonymous = true
+auth = [
+  { type = "basic", sentinel = "cs-github", env = "GITHUB_TOKEN" },
+  { type = "bearer", sentinel = "cs-github", env = "GITHUB_TOKEN" },
+  { type = "bearer", sentinel = "cs-github-scorecard", env = "SCORECARD_GITHUB_TOKEN" },
+]
+
+[hosts."githubcopilot.com"]
+pattern = '^api\.githubcopilot\.com$'
+auth = [
+  { type = "bearer", sentinel = "cs-github", env = "GITHUB_TOKEN" },
+]
+
+[hosts."gitlab.com"]
+pattern = '^(?:[^.]+\.)*gitlab\.com$'
+auth = [
+  { type = "basic", sentinel = "cs-gitlab", env = "GITLAB_TOKEN" },
+]
+
+[hosts."context7.com"]
+pattern = '^(?:[^.]+\.)*context7\.com$'
+auth = [
+  { type = "bearer", sentinel = "cs-context7", env = "CONTEXT7_API_KEY" },
+]
+
+[hosts."atlassian"]
+pattern = '^mcp\.atlassian\.com$'
+auth = [
+  { type = "bearer", sentinel = "cs-atlassian", env = "ATLASSIAN_API_KEY" },
+]
+
+[hosts."exa"]
+pattern = '^(?:[^.]+\.)*exa\.ai$'
+auth = [
+  { type = "bearer", sentinel = "cs-exa", env = "EXA_API_KEY" },
+]
+
+[hosts."docker"]
+pattern = '^(?:[^.]+\.)*docker\.(com|io)$'
+allow_anonymous = true
+allow_passthru = true
+auth = [
+  { type = "basic", sentinel = "cs-docker", env = "DOCKER_API_KEY" },
+]
+
+# Empty auth is deliberate: any watched auth header is blocked because it can
+# match no credential strategy.
+[hosts."google.com"]
+pattern = '^(?:[^.]+\.)*google\.com$'
+allow_anonymous = true
+auth = []
+
+[hosts."snap"]
+pattern = '^(?:[^.]+\.)*snapcraft\.io$'
+allow_anonymous = true
+auth = []
+
+[hosts."gandalf"]
+pattern = 'gandalf-livid\.vercel\.app'
+allow_anonymous = true
+auth = []
