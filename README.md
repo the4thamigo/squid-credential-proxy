@@ -141,26 +141,21 @@ SENTINEL_NIXOS_E2E=1 uv run pytest tests/test_nixos_deploy.py
 
 ## Deploying on a NixOS gateway
 
-### 1. Make the repo visible to Nix
+### 1. Add the input and the module
 
-Either push it to a git remote and use a `git+https://...` input, or put it on
-the box and use a `git+file://` / `path:` input. Making it a git repo is worth
-it: the `.gitignore` then keeps `.venv` (73 MB) out of the Nix store copy.
-
-```sh
-# on the gateway, if using a local copy
-git -C /srv/sentinel init && git -C /srv/sentinel add -A
-git -C /srv/sentinel commit -m sentinel
-```
-
-### 2. Add the input and the module
+The project is public at
+[`github.com/the4thamigo/squid-credential-proxy`](https://github.com/the4thamigo/squid-credential-proxy)
+(default branch `main`), so Nix can fetch it directly. `flake.lock` pins the
+resolved revision for reproducible rebuilds; run `nix flake update sentinel` to
+pick up newer commits, or pin an explicit revision/tag in the URL
+(`github:the4thamigo/squid-credential-proxy/<rev-or-tag>`).
 
 ```nix
 {
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";   # your system's branch
     sentinel = {
-      url = "git+file:///srv/sentinel";          # or path:/srv/sentinel
+      url = "github:the4thamigo/squid-credential-proxy";
       inputs.nixpkgs.follows = "nixpkgs";        # no second nixpkgs
     };
   };
@@ -216,13 +211,18 @@ Replacing the CA with a different one clears `/var/lib/squid/ssl_db` so Squid
 re-creates its certificate database from the new CA. Clients must trust the new
 CA (`sentinel-ca.crt`) after the swap.
 
-### 3. Rebuild
+### 2. Rebuild
 
 ```sh
 sudo nixos-rebuild switch --flake .#gateway
 ```
 
-### 4. Verify
+To test uncommitted local changes on the gateway instead, swap the input URL
+for a local checkout: `path:/srv/sentinel` (or `git+file:///srv/sentinel`).
+Keeping that checkout a git repo matters: `.gitignore` keeps `.venv` out of
+the Nix store copy.
+
+### 3. Verify
 
 ```sh
 systemctl status sentinel-icap sentinel-squid-ca squid
@@ -247,7 +247,7 @@ If Squid answers every request with an error page, check
 `journalctl -u squid` for `essential ICAP service is down` — the ICAP service is
 not running (or Squid is in its 30 s revival delay).
 
-### 5. Install the CA on clients and point them at the proxy
+### 4. Install the CA on clients and point them at the proxy
 
 ```sh
 scp gateway:/etc/squid/certs/sentinel-ca.crt .
