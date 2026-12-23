@@ -24,15 +24,26 @@ let
   squidConfBase = builtins.readFile ../squid.conf;
 
   # deploy/squid.conf is shared verbatim with the dev container, where the
-  # ports are fixed (3128/1344). Rewrite the two port hooks so the NixOS
-  # options below stay in sync with Squid's config.
+  # ports are fixed (3128/1344) and Squid listens on all interfaces. Rewrite
+  # the two port hooks so the NixOS options below stay in sync with Squid's
+  # config, and bind the socket to squidBindAddress (loopback by default).
+  squidBind =
+    let
+      address = cfg.squidBindAddress;
+      host =
+        if address == null then ""
+        else if lib.hasInfix ":" address then "[${address}]"
+        else address;
+    in
+    if host == "" then toString cfg.squidPort else "${host}:${toString cfg.squidPort}";
+
   squidConf = lib.replaceStrings
     [
       "http_port 3128 "
       "icap://127.0.0.1:1344/sentinel"
     ]
     [
-      "http_port ${toString cfg.squidPort} "
+      "http_port ${squidBind} "
       "icap://127.0.0.1:${toString cfg.port}/sentinel"
     ]
     squidConfBase;
@@ -74,6 +85,21 @@ in
         proxying and TLS-bumped HTTPS). Only used when `configureSquid` is
         true; open it in `networking.firewall` yourself if clients are not on
         loopback.
+      '';
+    };
+
+    squidBindAddress = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = "127.0.0.1";
+      example = "192.168.1.10";
+      description = ''
+        Address Squid's `http_port` binds to. Defaults to loopback, so the
+        proxy socket is not reachable from the network. Set to `null` to bind
+        all interfaces, or to a specific local address to bind that interface
+        only. When not loopback, also open `squidPort` in
+        `networking.firewall` and extend `allowed_clients` in
+        `/etc/squid/conf.d/00-local.conf` (the shared `deploy/squid.conf`
+        denies non-loopback clients by ACL).
       '';
     };
 

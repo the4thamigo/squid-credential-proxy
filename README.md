@@ -171,7 +171,6 @@ pick up newer commits, or pin an explicit revision/tag in the URL
             enable = true;
             environmentFile = "/run/secrets/sentinel.env";
           };
-          networking.firewall.allowedTCPPorts = [ 3128 ];   # = squidPort; scope to the LAN
         }
       ];
     };
@@ -183,6 +182,13 @@ pick up newer commits, or pin an explicit revision/tag in the URL
 (`FIREWORKS_API_KEY=...`, `GITHUB_TOKEN=...`, ...). systemd reads it as root
 before dropping to the `sentinel-icap` user, so `0400 root:root` is enough.
 With sops-nix/agenix, point `environmentFile` at the file those generate.
+
+Squid accepts loopback clients only by default (`allowed_clients` in
+`deploy/squid.conf`) and the module binds Squid to `127.0.0.1`, so no firewall
+port needs opening when traffic comes from the gateway itself. To let other
+machines use the proxy, set `squidBindAddress = null` (or a specific interface
+address), open `squidPort` in `networking.firewall`, and allow those clients in
+`allowed_clients` (see below).
 
 #### Using your own CA (optional)
 
@@ -211,23 +217,30 @@ Replacing the CA with a different one clears `/var/lib/squid/ssl_db` so Squid
 re-creates its certificate database from the new CA. Clients must trust the new
 CA (`sentinel-ca.crt`) after the swap.
 
-#### Changing the proxy port (optional)
+#### Changing the proxy port or bind address (optional)
 
-Squid listens on port 3128 by default. To use a different port, set
-`squidPort`; the module rewrites `http_port` in the shared `deploy/squid.conf`
-accordingly:
+Squid listens on `127.0.0.1:3128` by default. `squidPort` changes the port;
+`squidBindAddress` (default `127.0.0.1`) changes the address it binds to, with
+`null` meaning all interfaces. Both are rewritten into `http_port` in the
+shared `deploy/squid.conf`:
 
 ```nix
 services.sentinel-icap = {
   enable = true;
   environmentFile = "/run/secrets/sentinel.env";
-  squidPort = 8080;                          # clients use http://gateway:8080
+  squidPort = 8080;                          # default 3128
+  squidBindAddress = null;                   # default 127.0.0.1 (loopback only)
 };
 ```
 
-Open the chosen port in `networking.firewall` and point clients at
-`http://gateway:<squidPort>`. The ICAP port (`port`, default 1344) is on
-loopback only and Squid's `icap_service` URL is rewritten to match it, so
+With the default bind, clients on the gateway reach the proxy at
+`http://127.0.0.1:<squidPort>`. Serving other machines means binding a
+non-loopback address (`null` or a specific address), opening `squidPort` in
+`networking.firewall`, and extending the client ACL in
+`/etc/squid/conf.d/00-local.conf` (e.g. `acl allowed_clients src 10.0.0.0/24` —
+the shared config appends `http_access deny all` after it). Remote clients
+then use `http://gateway:<squidPort>`. The ICAP port (`port`, default 1344) is
+on loopback only and Squid's `icap_service` URL is rewritten to match it, so
 changing it cannot desync the two — leave it at 1344 unless it conflicts.
 
 ### 2. Rebuild
@@ -251,14 +264,14 @@ journalctl -u sentinel-icap -f          # one line per request
 A block needs no upstream contact:
 
 ```sh
-curl -sS -x http://gateway:3128 http://google.com/ -H "Authorization: Bearer x"
+curl -sS -x http://127.0.0.1:3128 http://google.com/ -H "Authorization: Bearer x"
 # 403  Blocked: GET google.com / auth header matched no configured credential strategy
 ```
 
 A substitution against a real API (uses the real key):
 
 ```sh
-curl -sS -x http://gateway:3128 https://api.fireworks.ai/v1/models \
+curl -sS -x http://127.0.0.1:3128 https://api.fireworks.ai/v1/models \
      -H "Authorization: Bearer cs-fireworks"
 ```
 
@@ -275,8 +288,9 @@ scp gateway:/etc/squid/certs/sentinel-ca.crt .
 Install it in the client trust store (Linux:
 `/usr/local/share/ca-certificates/` + `update-ca-certificates`; macOS: Keychain;
 NixOS clients: `security.pki.certificates`), then set the proxy to
-`http://gateway:3128` (or `http://gateway:<squidPort>` if you changed it) via
-env vars, PAC, or system settings.
+`http://127.0.0.1:3128` for clients running on the gateway, or
+`http://gateway:<squidPort>` for remote clients whose port you opened (env
+vars, PAC, or system settings).
 
 ### What the module does
 
@@ -284,8 +298,9 @@ env vars, PAC, or system settings.
   (`host`/`port` options), reading secrets from `environmentFile`;
 - sets `services.squid.configText` to this repo's `deploy/squid.conf`
   (`ssl_bump` + the `sentinel_reqmod` ICAP service, `bypass=off`), rewriting
-  `http_port` to `squidPort` (default 3128) and the ICAP service URL to
-  `port` (default 1344) so the shared config and the options stay in sync;
+  `http_port` to `<squidBindAddress>:<squidPort>` (default `127.0.0.1:3128`) and
+  the ICAP service URL to `port` (default 1344) so the shared config and the
+  options stay in sync;
 - on first boot (`sentinel-squid-ca.service`) installs the `caCert`/`caKey`
   pair if set, otherwise generates a self-signed bumping CA, in
   `/var/lib/sentinel-icap/certs` (exposed as `/etc/squid/certs`), initialises
@@ -297,10 +312,11 @@ env vars, PAC, or system settings.
 
 `services.squid.validateConfig` is disabled for this config because the CA and
 certificate database only exist on the target machine. `services.sentinel-icap.port`
-defaults to 1344 (ICAP on loopback) and `services.sentinel-icap.squidPort`
-defaults to 3128 (the client-facing proxy port — open it in
-`networking.firewall` if clients are not on loopback); `configureSquid = false`
-leaves Squid to you.
+defaults to 1344 (ICAP on loopback), `services.sentinel-icap.squidPort`
+defaults to 3128, and `services.sentinel-icap.squidBindAddress` defaults to
+`127.0.0.1` (the client-facing proxy socket is loopback-only — set it to `null`
+and open the port and ACL if clients are not on loopback); `configureSquid =
+false` leaves Squid to you.
 
 ### nixpkgs Squid build (why NixOS is not the ubuntu/squid case)
 

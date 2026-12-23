@@ -12,6 +12,10 @@
   services.sentinel-icap = {
     enable = true;
     environmentFile = "/etc/sentinel/sentinel.env";
+    # Docker publishes the port via the container's eth0, so the image must
+    # not bind Squid to loopback (the production default). Loopback binding is
+    # covered by the module evaluation tests in tests/test_nixos_module.py.
+    squidBindAddress = null;
   };
 
   environment.etc."sentinel/sentinel.env" = {
