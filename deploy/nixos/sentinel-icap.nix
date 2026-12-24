@@ -184,14 +184,16 @@ in
 
     policyFile = lib.mkOption {
       type = lib.types.path;
-      default = ../../policy.toml;
+      example = lib.literalExpression "./policy.toml";
       description = ''
-        TOML allowlist of hosts and credential strategies. Pass a Nix path
-        literal (for example `./policy.toml`): it is copied into the Nix store
-        and passed to `sentinel-icap --config`, so editing the file changes
-        its store path and NixOS restarts the service on the next switch. The
-        file must never contain secrets - it only names the environment
-        variables declared in `environmentFile`.
+        TOML allowlist of hosts and credential strategies. Required: there is
+        no default, so each deployment chooses its own policy (the repo's
+        `policy.example.toml` is a documented starting point). Pass a Nix
+        path literal (for example `./policy.toml`): it is copied into the
+        Nix store and passed to `sentinel-icap --config`, so editing the file
+        changes its store path and NixOS restarts the service on the next
+        switch. The file must never contain secrets - it only names the
+        environment variables declared in `environmentFile`.
       '';
     };
 

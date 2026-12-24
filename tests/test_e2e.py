@@ -27,7 +27,7 @@ from urllib.parse import urlsplit
 import pytest
 
 REPO = Path(__file__).resolve().parent.parent
-POLICY_FILE = REPO / "policy.toml"
+POLICY_FILE = REPO / "policy.example.toml"
 DEV = REPO / "deploy" / "dev"
 CERTS = DEV / "certs"
 COMPOSE = ["docker", "compose", "-f", str(DEV / "compose.yaml")]

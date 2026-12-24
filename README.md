@@ -28,8 +28,9 @@ service keeps only the decision logic.
 | Anything else | forward only safe methods (`GET/HEAD/OPTIONS/TRACE`), else 403 |
 | `CONNECT` | always forwarded (it only builds the tunnel; Squid decrypts inside it and sends the real requests through ICAP) |
 
-The allowlist (host pattern, sentinel, env var) lives in `policy.toml`; the
-decision logic lives in `src/sentinel_icap/policy.py`.
+The allowlist (host pattern, sentinel, env var) lives in a TOML policy file —
+start from the documented `policy.example.toml`; the decision logic lives in
+`src/sentinel_icap/policy.py`.
 
 ### Environment variables the policy substitutes
 
@@ -42,8 +43,9 @@ Nix store — use an environment file from your secret store).
 
 ## Adding a credential-protected endpoint
 
-Append a host entry to `policy.toml` (or your own file passed with
-`--config`). The label in `[hosts."<label>"]` only names the entry in error
+Append a host entry to your policy file (copy `policy.example.toml` and pass it
+with `--config`, or set `policyFile` on NixOS). The label in
+`[hosts."<label>"]` only names the entry in error
 messages; `pattern` is the regex matched against the whole lowercase `Host`
 header, so dots must be escaped:
 
@@ -73,7 +75,7 @@ auth = [
 
 | Path | What it is |
 | --- | --- |
-| `policy.toml` | allowlist: host patterns, credential strategies, env var names |
+| `policy.example.toml` | documented sample allowlist (host patterns, credential strategies, env var names); copy it and pass via `--config` / `policyFile` |
 | `src/sentinel_icap/policy.py` | decision logic and the TOML policy loader |
 | `src/sentinel_icap/icap.py` | ICAP/1.0 wire format (REQMOD/OPTIONS parse, response build) |
 | `src/sentinel_icap/server.py` | asyncio ICAP server (streaming, keep-alive, logging) |
@@ -88,8 +90,8 @@ auth = [
 ## Running the ICAP service
 
 ```sh
-uv run sentinel-icap --config policy.toml --port 1344
-# or: uv run python -m sentinel_icap --config policy.toml
+uv run sentinel-icap --config policy.example.toml --port 1344
+# or: uv run python -m sentinel_icap --config policy.example.toml
 ```
 
 Options: `--config` (path to the allowlist; required, or set
@@ -113,7 +115,7 @@ docker compose up -d       # start Squid (generates the throwaway dev CA)
 ./export-certs.sh          # copy sentinel-ca.crt + origin.pem to ./certs
 
 # in another terminal, from the repo root:
-FIREWORKS_API_KEY=... uv run sentinel-icap --config policy.toml
+FIREWORKS_API_KEY=... uv run sentinel-icap --config policy.example.toml
 ```
 
 The container uses host networking (it reaches the ICAP service at
@@ -202,6 +204,7 @@ pick up newer commits, or pin an explicit revision/tag in the URL
           services.sentinel-icap = {
             enable = true;
             environmentFile = "/run/secrets/sentinel.env";
+            policyFile = ./policy.toml;          # required; no default
           };
         }
       ];
@@ -215,12 +218,13 @@ pick up newer commits, or pin an explicit revision/tag in the URL
 before dropping to the `sentinel-icap` user, so `0400 root:root` is enough.
 With sops-nix/agenix, point `environmentFile` at the file those generate.
 
-`policyFile` selects the TOML allowlist and defaults to this repo's
-`policy.toml`. Pass a Nix path literal (`policyFile = ./policy.toml;`) to use
-your own table; it is copied into the Nix store and passed via `--config`, so
-editing it changes the store path and restarts `sentinel-icap` on the next
-switch. The file must not contain secrets — it only names the environment
-variables in `environmentFile`.
+`policyFile` is required and selects the TOML allowlist — there is no
+default, so every deployment supplies its own (start from this repo's
+`policy.example.toml`). Pass a Nix path literal
+(`policyFile = ./policy.toml;`); it is copied into the Nix store and passed
+via `--config`, so editing it changes the store path and restarts
+`sentinel-icap` on the next switch. The file must not contain secrets — it
+only names the environment variables in `environmentFile`.
 
 Squid accepts loopback clients only by default (`allowed_clients` in
 `deploy/squid.conf`) and the module binds Squid to `127.0.0.1`, so no firewall
@@ -404,7 +408,7 @@ vars, PAC, or system settings).
 
 - runs `sentinel-icap` as the `sentinel-icap` system user on `127.0.0.1:1344`
   (`host`/`port` options), reading secrets from `environmentFile` and the
-  allowlist from `policyFile` (`--config`);
+  allowlist from the required `policyFile` (`--config`);
 - sets `services.squid.configText` to this repo's `deploy/squid.conf`
   (`ssl_bump` + the `sentinel_reqmod` ICAP service, `bypass=off`), rewriting
   the forward-proxy `http_port` to `<squidBindAddress>:<squidPort>` (default

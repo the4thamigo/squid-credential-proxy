@@ -21,7 +21,7 @@ from sentinel_icap.server import Config, start_server
 
 
 def local_config() -> Config:
-    """Config bound to an ephemeral port, using the shipped policy."""
+    """Config bound to an ephemeral port, using the example policy."""
     return Config(policy=repo_policy(), port=0)
 
 

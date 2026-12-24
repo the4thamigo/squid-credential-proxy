@@ -25,7 +25,7 @@ pytestmark = [
 # Evaluates the module for one of three CA configurations and prints the
 # failing assertions plus the sentinel-squid-ca script.
 EVAL_EXPRESSION = """
-{ nixpkgsPath, sentinelPath, mode, squidPort ? "", icapPort ? "", squidBind ? "", httpInterceptPort ? "", httpsInterceptPort ? "", allowedClients ? "", useCustomPolicy ? "" }:
+{ nixpkgsPath, sentinelPath, mode, squidPort ? "", icapPort ? "", squidBind ? "", httpInterceptPort ? "", httpsInterceptPort ? "", allowedClients ? "", useCustomPolicy ? "", omitPolicy ? "" }:
 
 let
   fakeCert = builtins.toFile "sentinel-ca.crt" "-----BEGIN CERTIFICATE-----\\nfake\\n-----END CERTIFICATE-----\\n";
@@ -57,7 +57,9 @@ let
       ) // (
         if allowedClients != "" then { allowedClients = builtins.fromJSON allowedClients; } else {}
       ) // (
-        if useCustomPolicy == "1" then { policyFile = ./custom-policy.toml; } else {}
+        if omitPolicy == "1" then {}
+        else if useCustomPolicy == "1" then { policyFile = ./custom-policy.toml; }
+        else { policyFile = /. + sentinelPath + "/policy.example.toml"; }
       );
     };
   };
@@ -109,6 +111,7 @@ def _evaluate(
     https_intercept_port: int | None = None,
     allowed_clients: list[str] | None = None,
     custom_policy: bool = False,
+    omit_policy: bool = False,
 ) -> dict:
     nixpkgs_path, sentinel_path = flake_paths
     clients_slug = "acl" if allowed_clients else "noacl"
@@ -158,6 +161,9 @@ def _evaluate(
             "--argstr",
             "useCustomPolicy",
             "1" if custom_policy else "",
+            "--argstr",
+            "omitPolicy",
+            "1" if omit_policy else "",
             str(expression),
         ],
         check=True,
@@ -334,27 +340,36 @@ def test_default_local_squid_config_omits_allowed_clients_acl(
     assert "acl allowed_clients" not in evaluated["localConf"]
 
 
-def test_default_policy_file_is_passed_to_the_service(
+def test_policy_file_is_passed_to_the_service(
     tmp_path: Path, flake_paths: tuple[str, str]
 ) -> None:
     evaluated = _evaluate(tmp_path, flake_paths, "none")
 
     assert _sentinel_assertions(evaluated) == []
     assert evaluated["policyFile"].startswith("/nix/store/")
-    assert evaluated["policyFile"].endswith("policy.toml")
+    assert evaluated["policyFile"].endswith("policy.example.toml")
     assert f"--config {evaluated['policyFile']}" in evaluated["execStart"]
+
+
+def test_missing_policy_file_fails_evaluation(
+    tmp_path: Path, flake_paths: tuple[str, str]
+) -> None:
+    with pytest.raises(subprocess.CalledProcessError) as error:
+        _evaluate(tmp_path, flake_paths, "none", omit_policy=True)
+
+    assert "services.sentinel-icap.policyFile" in error.value.stderr
 
 
 def test_custom_policy_file_is_copied_to_the_store(
     tmp_path: Path, flake_paths: tuple[str, str]
 ) -> None:
-    default = _evaluate(tmp_path, flake_paths, "none")
+    example = _evaluate(tmp_path, flake_paths, "none")
     custom = _evaluate(tmp_path, flake_paths, "none", custom_policy=True)
 
     assert _sentinel_assertions(custom) == []
     assert custom["policyFile"].startswith("/nix/store/")
     assert custom["policyFile"].endswith("custom-policy.toml")
-    assert custom["policyFile"] != default["policyFile"]
+    assert custom["policyFile"] != example["policyFile"]
     assert f"--config {custom['policyFile']}" in custom["execStart"]
 
 

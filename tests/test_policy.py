@@ -412,10 +412,10 @@ def test_http_vs_https_scheme_does_not_matter(monkeypatch):
     assert_rewritten(decision, "Authorization", "Bearer real-github-token")
 
 
-# --- loading the shipped policy file ----------------------------------------
+# --- loading the example policy file ----------------------------------------
 
 
-def test_shipped_policy_declares_every_host():
+def test_example_policy_declares_every_host():
     names = [rule.name for rule in POLICY.hosts]
 
     assert names == [
@@ -604,5 +604,5 @@ def test_istag_is_stable_and_derived_from_policy():
     assert changed.istag() != policy_a.istag()
 
 
-def test_shipped_policy_file_exists():
+def test_example_policy_file_exists():
     assert POLICY_FILE.is_file()

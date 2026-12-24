@@ -17,6 +17,9 @@ let
         (sentinelPath + "/deploy/nixos/sentinel-icap.nix")
         ./configuration.nix
       ];
+      # The example policy covers the hosts exercised by the deployment test;
+      # real deployments set their own policyFile (it has no default).
+      services.sentinel-icap.policyFile = /. + sentinelPath + "/policy.example.toml";
     };
   };
 in

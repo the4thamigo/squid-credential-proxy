@@ -14,11 +14,11 @@ from sentinel_icap.icap import CHUNK_TERMINATOR, encode_chunk
 from sentinel_icap.policy import Policy, load_policy
 
 REPO = Path(__file__).resolve().parent.parent
-POLICY_FILE = REPO / "policy.toml"
+POLICY_FILE = REPO / "policy.example.toml"
 
 
 def repo_policy() -> Policy:
-    """The shipped policy.toml, loaded the same way the service loads it."""
+    """The repo example policy, loaded the same way the service loads it."""
     return load_policy(POLICY_FILE)
 
 
