@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import re
 
 from support import (
     build_request,
@@ -12,11 +11,18 @@ from support import (
     read_one_chunk,
     read_response,
     read_response_head,
+    repo_policy,
     roundtrip,
 )
 
 from sentinel_icap.icap import CHUNK_TERMINATOR, encode_chunk
+from sentinel_icap.policy import parse_policy
 from sentinel_icap.server import Config, start_server
+
+
+def local_config() -> Config:
+    """Config bound to an ephemeral port, using the example policy."""
+    return Config(policy=repo_policy(), port=0)
 
 
 def http_request_head(
@@ -77,7 +83,7 @@ def test_respmod_error_keeps_connection_usable():
     )
 
     async def scenario():
-        server = await start_server(Config(port=0))
+        server = await start_server(local_config())
         port = server.sockets[0].getsockname()[1]
         try:
             reader, writer = await asyncio.open_connection("127.0.0.1", port)
@@ -191,7 +197,7 @@ def test_missing_environment_returns_403_satisfaction(monkeypatch):
 
 def test_204_with_body_drains_and_keeps_connection_usable():
     async def scenario() -> None:
-        server = await start_server(Config(port=0))
+        server = await start_server(local_config())
         port = server.sockets[0].getsockname()[1]
         try:
             reader, writer = await asyncio.open_connection("127.0.0.1", port)
@@ -378,7 +384,7 @@ def test_body_is_streamed_not_buffered():
     """The first echoed chunk must arrive before the client sends the rest."""
 
     async def scenario() -> None:
-        server = await start_server(Config(port=0))
+        server = await start_server(local_config())
         port = server.sockets[0].getsockname()[1]
         try:
             reader, writer = await asyncio.open_connection("127.0.0.1", port)
@@ -420,7 +426,7 @@ def test_body_is_streamed_not_buffered():
 
 def test_keep_alive_serves_two_transactions():
     async def scenario() -> None:
-        server = await start_server(Config(port=0))
+        server = await start_server(local_config())
         port = server.sockets[0].getsockname()[1]
         try:
             reader, writer = await asyncio.open_connection("127.0.0.1", port)
@@ -441,7 +447,7 @@ def test_keep_alive_serves_two_transactions():
 
 def test_block_with_body_keeps_connection_usable():
     async def scenario() -> None:
-        server = await start_server(Config(port=0))
+        server = await start_server(local_config())
         port = server.sockets[0].getsockname()[1]
         try:
             reader, writer = await asyncio.open_connection("127.0.0.1", port)
@@ -469,7 +475,7 @@ def test_block_with_body_keeps_connection_usable():
 
 def test_connection_close_header_closes_connection():
     async def scenario() -> None:
-        server = await start_server(Config(port=0))
+        server = await start_server(local_config())
         port = server.sockets[0].getsockname()[1]
         try:
             reader, writer = await asyncio.open_connection("127.0.0.1", port)
@@ -514,7 +520,7 @@ def test_truncated_head_closes_connection():
     """A peer that disappears mid-head is dropped, not answered."""
 
     async def scenario() -> None:
-        server = await start_server(Config(port=0))
+        server = await start_server(local_config())
         port = server.sockets[0].getsockname()[1]
         try:
             reader, writer = await asyncio.open_connection("127.0.0.1", port)
@@ -564,22 +570,11 @@ def test_logs_block_reason(caplog):
 
 
 def test_istag_is_stable_and_derived_from_policy():
-    from sentinel_icap.policy import ALLOWED_HOSTS, policy_istag
+    first = parse_policy('[hosts."example.test"]\npattern = \'^example\\.test$\'\nauth = []\n')
+    assert first.istag() == first.istag()
 
-    first = policy_istag()
-    assert first == policy_istag()
-
-    original = ALLOWED_HOSTS.get("example.test")
-    ALLOWED_HOSTS["example.test"] = {
-        "pattern": re.compile(r"^example\.test$"),
-        "auth": [],
-        "allow_anonymous": True,
-    }
-    try:
-        assert policy_istag() != first
-    finally:
-        if original is None:
-            del ALLOWED_HOSTS["example.test"]
-        else:
-            ALLOWED_HOSTS["example.test"] = original
-    assert policy_istag() == first
+    second = parse_policy(
+        '[hosts."example.test"]\npattern = \'^example\\.test$\'\nauth = []\nallow_anonymous = true\n'
+    )
+    assert second.istag() != first.istag()
+    assert Config(policy=first, port=0).istag == first.istag()

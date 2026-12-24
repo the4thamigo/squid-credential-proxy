@@ -1,4 +1,4 @@
-"""Entry point: bind port, read environment, start the ICAP server."""
+"""Entry point: load the policy, bind port, read environment, serve."""
 
 from __future__ import annotations
 
@@ -7,7 +7,10 @@ import asyncio
 import logging
 import os
 
+from sentinel_icap.policy import PolicyError, load_policy
 from sentinel_icap.server import Config, serve
+
+logger = logging.getLogger("sentinel_icap")
 
 
 def port_number(value: str) -> int:
@@ -39,6 +42,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="port to bind (default: 1344)",
     )
     parser.add_argument(
+        "--config",
+        default=os.environ.get("SENTINEL_ICAP_CONFIG"),
+        metavar="PATH",
+        help="path to the TOML policy file (default: $SENTINEL_ICAP_CONFIG; "
+        "required)",
+    )
+    parser.add_argument(
         "--service",
         default=os.environ.get("SENTINEL_ICAP_SERVICE", "sentinel"),
         help="ICAP service path without the leading slash (default: sentinel)",
@@ -57,7 +67,23 @@ def main(argv: list[str] | None = None) -> int:
         level=args.log_level.upper(),
         format="%(asctime)s %(levelname)s %(name)s %(message)s",
     )
-    config = Config(host=args.host, port=args.port, service=args.service)
+    if not args.config:
+        logger.error(
+            "no policy file given: pass --config PATH or set SENTINEL_ICAP_CONFIG"
+        )
+        return 2
+    try:
+        policy = load_policy(args.config)
+    except PolicyError as error:
+        logger.error("%s", error)
+        return 2
+    logger.info("loaded policy from %s (%d hosts)", args.config, len(policy.hosts))
+    config = Config(
+        policy=policy,
+        host=args.host,
+        port=args.port,
+        service=args.service,
+    )
     try:
         asyncio.run(serve(config))
     except KeyboardInterrupt:

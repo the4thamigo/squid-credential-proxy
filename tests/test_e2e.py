@@ -27,6 +27,7 @@ from urllib.parse import urlsplit
 import pytest
 
 REPO = Path(__file__).resolve().parent.parent
+POLICY_FILE = REPO / "policy.example.toml"
 DEV = REPO / "deploy" / "dev"
 CERTS = DEV / "certs"
 COMPOSE = ["docker", "compose", "-f", str(DEV / "compose.yaml")]
@@ -169,7 +170,15 @@ def _spawn_icap(log_path: Path) -> subprocess.Popen:
         env.pop(name, None)
     log = log_path.open("wb")
     proc = subprocess.Popen(
-        [sys.executable, "-m", "sentinel_icap", "--port", str(ICAP_PORT)],
+        [
+            sys.executable,
+            "-m",
+            "sentinel_icap",
+            "--port",
+            str(ICAP_PORT),
+            "--config",
+            str(POLICY_FILE),
+        ],
         env=env,
         stdout=log,
         stderr=subprocess.STDOUT,

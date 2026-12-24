@@ -23,11 +23,10 @@ from sentinel_icap import icap
 from sentinel_icap.policy import (
     Block,
     Pass,
+    Policy,
     Rewrite,
     block_body,
-    decide,
     normalize_host,
-    policy_istag,
 )
 
 logger = logging.getLogger("sentinel_icap")
@@ -45,10 +44,16 @@ MAX_HEAD_BYTES = 64 * 1024
 
 @dataclass(frozen=True)
 class Config:
+    policy: Policy
     host: str = "127.0.0.1"
     port: int = 1344
     service: str = "sentinel"
-    istag: str = field(default_factory=policy_istag)
+    istag: str = field(init=False)
+
+    def __post_init__(self) -> None:
+        # Squid caches OPTIONS until the ISTag changes, so derive it from the
+        # loaded policy table.
+        object.__setattr__(self, "istag", self.policy.istag())
 
 
 class IcapConnection:
@@ -127,7 +132,9 @@ class IcapConnection:
         http_head = icap.parse_http_request_head(raw_http_head)
 
         host = normalize_host(http_head.headers.get("Host") or "")
-        decision = decide(http_head.method, host, http_head.headers)
+        decision = self.config.policy.decide(
+            http_head.method, host, http_head.headers
+        )
         logger.info(
             "%s %s%s -> %s",
             http_head.method,
@@ -253,9 +260,8 @@ def _target_path(target: str) -> str:
     return urlsplit(target).path or "/"
 
 
-async def start_server(config: Config | None = None) -> asyncio.Server:
+async def start_server(config: Config) -> asyncio.Server:
     """Start the ICAP server and return the listening server object."""
-    config = config or Config()
     return await asyncio.start_server(
         lambda reader, writer: IcapConnection(reader, writer, config).serve(),
         config.host,
@@ -264,9 +270,8 @@ async def start_server(config: Config | None = None) -> asyncio.Server:
     )
 
 
-async def serve(config: Config | None = None) -> None:
+async def serve(config: Config) -> None:
     """Run the ICAP server until cancelled."""
-    config = config or Config()
     server = await start_server(config)
     logger.info(
         "listening on %s:%s service /%s istag %s",

@@ -18,6 +18,11 @@ let
   certsDir = "/var/lib/sentinel-icap/certs";
   sslDbDir = "/var/lib/squid/ssl_db";
 
+  # String interpolation (unlike `toString`) copies a path literal into the Nix
+  # store. The service then reads an immutable copy, and editing the policy
+  # changes this store path, the unit's ExecStart and restarts it on switch.
+  policyPath = "${cfg.policyFile}";
+
   caSupplied = cfg.caCert != null && cfg.caKey != null;
   caPartial = (cfg.caCert == null) != (cfg.caKey == null);
 
@@ -177,6 +182,21 @@ in
       '';
     };
 
+    policyFile = lib.mkOption {
+      type = lib.types.path;
+      example = lib.literalExpression "./policy.toml";
+      description = ''
+        TOML allowlist of hosts and credential strategies. Required: there is
+        no default, so each deployment chooses its own policy (the repo's
+        `policy.example.toml` is a documented starting point). Pass a Nix
+        path literal (for example `./policy.toml`): it is copied into the
+        Nix store and passed to `sentinel-icap --config`, so editing the file
+        changes its store path and NixOS restarts the service on the next
+        switch. The file must never contain secrets - it only names the
+        environment variables declared in `environmentFile`.
+      '';
+    };
+
     caCert = lib.mkOption {
       type = lib.types.nullOr lib.types.str;
       default = null;
@@ -239,7 +259,7 @@ in
       serviceConfig = {
         # Quoted: cfg.host is interpolated into an ExecStart line, which
         # systemd splits on whitespace.
-        ExecStart = "${lib.getExe cfg.package} --host \"${cfg.host}\" --port ${toString cfg.port}";
+        ExecStart = "${lib.getExe cfg.package} --host \"${cfg.host}\" --port ${toString cfg.port} --config ${lib.escapeShellArg policyPath}";
         User = "sentinel-icap";
         Group = "sentinel-icap";
         EnvironmentFile = cfg.environmentFile;
